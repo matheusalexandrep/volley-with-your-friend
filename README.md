@@ -173,10 +173,12 @@ O workflow [`.github/workflows/ci-db.yml`](.github/workflows/ci-db.yml) roda tes
 4. **Health Check Path**: `/health`
 5. **Variáveis de ambiente**: configure `DATABASE_URL` com a string do **Neon DB**; a plataforma injeta `PORT` automaticamente (`0.0.0.0:$PORT`).
 
-### 2. Cliente Estático (Netlify, Vercel ou Cloudflare Pages)
-1. **Build Command**: `npm ci && npm run build`
-2. **Publish / Output Directory**: `dist`
-3. **Variável de ambiente**: defina `VITE_WS_URL=wss://<url-do-seu-servidor>` (por exemplo, `wss://volley-server.onrender.com`).
+### 2. Cliente Estático (Cloudflare Pages via GitHub Actions)
+O workflow [`.github/workflows/ci-db.yml`](.github/workflows/ci-db.yml) publica automaticamente o build `dist/` no **Cloudflare Pages** a cada push na `main` usando os secrets configurados no GitHub:
+- **Repository Secrets**: `DATABASE_URL`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`
+- **Repository Variables (opcionais)**:
+  - `CLOUDFLARE_PAGES_PROJECT` (padrão: `volley-with-your-friend`, configurado também em [`wrangler.toml`](wrangler.toml))
+  - `VITE_WS_URL` (ex.: `wss://volley-server.onrender.com/ws`) e `VITE_API_URL` (ex.: `https://volley-server.onrender.com`)
 
 ---
 
