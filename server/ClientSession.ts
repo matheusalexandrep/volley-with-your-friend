@@ -1,4 +1,3 @@
-import type { WebSocket } from 'ws';
 import { GAME_CONFIG } from '../src/game/config';
 import { createEmptyInput, type PlayerInput } from '../src/game/types';
 import { encodeMessage } from '../src/net/codec';
@@ -8,6 +7,17 @@ import {
   type InputCommand,
   type ServerMessage,
 } from '../src/net/protocol';
+
+/** Minimal WebSocket interface shared by Node `ws` and Cloudflare Workers `WebSocket`. */
+export interface SocketLike {
+  readonly readyState: number;
+  send(data: string | Uint8Array): void;
+  close(code?: number, reason?: string): void;
+  terminate?(): void;
+  ping?(): void;
+}
+
+const WS_OPEN = 1;
 
 /**
  * Pure, testable input queue that deduplicates redundant client input packets,
@@ -119,7 +129,7 @@ export class ClientInputQueue {
 }
 
 export class ClientSession {
-  public readonly ws: WebSocket;
+  public readonly ws: SocketLike;
   public clientId = '';
   public name = 'Jogador';
   public authenticated = false;
@@ -131,12 +141,12 @@ export class ClientSession {
   private inputTimestamps: number[] = [];
   private chatTimestamps: number[] = [];
 
-  constructor(ws: WebSocket) {
+  constructor(ws: SocketLike) {
     this.ws = ws;
   }
 
   public send(msg: ServerMessage): void {
-    if (this.ws.readyState !== this.ws.OPEN) return;
+    if (this.ws.readyState !== WS_OPEN) return;
     try {
       this.ws.send(encodeMessage(msg));
     } catch {

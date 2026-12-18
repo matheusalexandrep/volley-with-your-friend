@@ -219,7 +219,8 @@ export async function createGameServer(options?: {
       // Kick stale socket for same clientId if still lingering
       const oldSession = activeClientIdToSession.get(msg.clientId);
       if (oldSession && oldSession !== session) {
-        oldSession.ws.terminate();
+        if (oldSession.ws.terminate) oldSession.ws.terminate();
+        else oldSession.ws.close(4000, 'Replaced by new connection');
         sessions.delete(oldSession);
       }
 
@@ -404,13 +405,14 @@ export async function createGameServer(options?: {
     const now = Date.now();
     for (const s of sessions) {
       if (now - s.lastActivityAt >= GAME_CONFIG.net.heartbeatTimeoutMs) {
-        s.ws.terminate();
+        if (s.ws.terminate) s.ws.terminate();
+        else s.ws.close(4002, 'Heartbeat timeout');
         continue;
       }
-      if (s.ws.readyState === s.ws.OPEN) {
+      if (s.ws.readyState === 1) {
         (s as unknown as { markPingSent?: () => void }).markPingSent?.();
         try {
-          s.ws.ping();
+          s.ws.ping?.();
         } catch {
           // ignore
         }
@@ -436,7 +438,8 @@ export async function createGameServer(options?: {
             roomManager.disposeAll();
             for (const s of sessions) {
               try {
-                s.ws.terminate();
+                if (s.ws.terminate) s.ws.terminate();
+                else s.ws.close(1001, 'Server shutting down');
               } catch {
                 // ignore
               }

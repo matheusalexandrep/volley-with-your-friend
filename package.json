@@ -9,6 +9,7 @@
     "dev:all": "concurrently -n CLIENT,SERVER -c cyan,yellow \"npm run dev\" \"npm run dev:server\"",
     "build": "tsc --noEmit && vite build",
     "build:server": "tsc -p server/tsconfig.json && esbuild server/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/index.js --sourcemap",
+    "build:worker": "tsc -p worker/tsconfig.json",
     "start:server": "node dist-server/index.js",
     "db:migrate": "tsx server/db/migrate.ts",
     "db:check": "tsx server/db/check.ts",
@@ -17,6 +18,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
     "dotenv": "^18.0.10",
     "pg": "^8.23.1",
     "three": "^0.175.0",
@@ -24,6 +26,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261216.1",
     "@types/pg": "^8.23.1",
     "@types/three": "^0.175.0",
     "@types/ws": "^8.18.2",

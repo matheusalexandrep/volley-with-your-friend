@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { GAME_CONFIG } from '../game/config';
-import { createEmptyInput, type BallState, type CourtSide, type MatchState } from '../game/types';
+import {
+  createEmptyInput,
+  type BallState,
+  type CourtSide,
+  type GraphicsQuality,
+  type MatchState,
+} from '../game/types';
 import type { LiveAimState } from '../input/HumanInput';
 import { getSoftShadowTexture } from './BeachTextures';
 import {
@@ -803,6 +809,16 @@ export class BallVisual {
     } else {
       this.trailHistory = [];
       this.trailMesh.visible = false;
+    }
+  }
+
+  public setQuality(quality: GraphicsQuality): void {
+    const mat = this.ballMesh.material as THREE.MeshStandardMaterial;
+    const wantBump = quality === 'low' ? null : this.ballBumpTexture;
+    if (mat.bumpMap !== wantBump) {
+      mat.bumpMap = wantBump;
+      mat.bumpScale = quality === 'low' ? 0 : 0.016;
+      mat.needsUpdate = true;
     }
   }
 

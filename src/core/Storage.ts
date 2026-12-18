@@ -19,7 +19,7 @@ const APPEARANCE_KEY = 'vwyf_character_appearance';
 export const DEFAULT_SETTINGS: UserSettings = {
   volume: 0.7,
   sensitivity: 1.0,
-  quality: 'high',
+  quality: 'low',
   spikeSlowMo: true,
 };
 

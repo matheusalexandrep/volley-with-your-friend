@@ -47,8 +47,9 @@ export class SceneRenderer {
   public readonly debugOverlay: DebugOverlay3D;
 
   private readonly container: HTMLElement;
+  private readonly hemiLight: THREE.HemisphereLight;
   private readonly sunLight: THREE.DirectionalLight;
-  private readonly envTexture: THREE.Texture;
+  private envTexture: THREE.Texture | null = null;
   private mapInstance: MapInstance;
   private readonly ballVisual: BallVisual;
   private readonly playerMeshes = new Map<string, PlayerMesh>();
@@ -76,7 +77,7 @@ export class SceneRenderer {
   private shakeIntensity = 0;
   private crowdExcitement = 0;
   private elapsedMenuSec = 0;
-  private quality: GraphicsQuality = 'high';
+  private quality: GraphicsQuality = 'low';
 
   constructor(container: HTMLElement, mapDef: MapDefinition = BeachMap) {
     this.container = container;
@@ -92,11 +93,6 @@ export class SceneRenderer {
     // Soft coastal horizon mist blending ocean, islands & sky without washing out the court
     this.scene.fog = new THREE.FogExp2(0xdaf3fb, 0.0036);
 
-    // Lightweight procedural PMREM environment for global indirect beach bounce & natural highlights
-    this.envTexture = createBeachEnvironment(this.renderer);
-    this.scene.environment = this.envTexture;
-    this.scene.environmentIntensity = 0.52;
-
     this.camera = new THREE.PerspectiveCamera(
       GAME_CONFIG.camera.fov,
       (container.clientWidth || window.innerWidth) / Math.max(1, container.clientHeight || window.innerHeight),
@@ -105,13 +101,13 @@ export class SceneRenderer {
     );
 
     // Warm sunny beach hemisphere bounce (crisp sky cyan above, golden sunlit sand below)
-    const hemi = new THREE.HemisphereLight(0xbbefff, 0xf5d29c, 0.8);
-    this.scene.add(hemi);
+    this.hemiLight = new THREE.HemisphereLight(0xbbefff, 0xf5d29c, 1.02);
+    this.scene.add(this.hemiLight);
 
-    // Primary golden beach sunlight with smooth soft shadows
-    this.sunLight = new THREE.DirectionalLight(0xfff6dd, 1.48);
+    // Primary golden beach sunlight with smooth soft shadows (enabled in medium/high)
+    this.sunLight = new THREE.DirectionalLight(0xfff6dd, 1.38);
     this.sunLight.position.set(16, 27, 14);
-    this.sunLight.castShadow = true;
+    this.sunLight.castShadow = false;
     this.sunLight.shadow.camera.left = -22;
     this.sunLight.shadow.camera.right = 22;
     this.sunLight.shadow.camera.top = 22;
@@ -130,7 +126,7 @@ export class SceneRenderer {
     this.debugOverlay = new DebugOverlay3D();
     this.scene.add(this.debugOverlay.group);
 
-    this.applyQuality('high');
+    this.applyQuality('low');
     window.addEventListener('resize', this.onResize);
   }
 
@@ -138,10 +134,21 @@ export class SceneRenderer {
     this.quality = quality;
     const dpr = window.devicePixelRatio || 1;
     if (quality === 'low') {
+      // Fast low-overhead path: 1x pixel ratio, no shadow map pass, no PMREM IBL, simplified ocean & props
       this.renderer.setPixelRatio(Math.min(dpr, 1));
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
+      this.scene.environment = null;
+      this.hemiLight.intensity = 1.04;
+      this.sunLight.intensity = 1.38;
     } else if (quality === 'medium') {
+      if (!this.envTexture) {
+        this.envTexture = createBeachEnvironment(this.renderer);
+      }
+      this.scene.environment = this.envTexture;
+      this.scene.environmentIntensity = 0.45;
+      this.hemiLight.intensity = 0.84;
+      this.sunLight.intensity = 1.45;
       this.renderer.setPixelRatio(Math.min(dpr, 1.5));
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -150,6 +157,13 @@ export class SceneRenderer {
       this.sunLight.shadow.map?.dispose();
       this.sunLight.shadow.map = null;
     } else {
+      if (!this.envTexture) {
+        this.envTexture = createBeachEnvironment(this.renderer);
+      }
+      this.scene.environment = this.envTexture;
+      this.scene.environmentIntensity = 0.52;
+      this.hemiLight.intensity = 0.8;
+      this.sunLight.intensity = 1.48;
       this.renderer.setPixelRatio(Math.min(dpr, 2));
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -158,6 +172,8 @@ export class SceneRenderer {
       this.sunLight.shadow.map?.dispose();
       this.sunLight.shadow.map = null;
     }
+    this.mapInstance.setQuality?.(quality);
+    this.ballVisual.setQuality(quality);
   }
 
   public resetEntities(): void {
@@ -177,10 +193,11 @@ export class SceneRenderer {
     speed = 4.5,
     kind: 'spark' | 'sand' = 'spark'
   ): void {
-    const actualCount = this.quality === 'low' ? Math.max(2, Math.floor(count * 0.45)) : count;
+    const cap = this.quality === 'low' ? 32 : MAX_PARTICLES;
+    const actualCount = this.quality === 'low' ? Math.max(2, Math.floor(count * 0.35)) : count;
     const geo = kind === 'sand' ? this.sandPuffGeo : this.particleGeo;
     for (let i = 0; i < actualCount; i++) {
-      if (this.particles.length >= MAX_PARTICLES) break;
+      if (this.particles.length >= cap) break;
       const mat = new THREE.MeshBasicMaterial({
         color: colorHex,
         transparent: true,
@@ -652,20 +669,22 @@ export class SceneRenderer {
       pm.root.visible = true;
       pm.sync(p, simDt);
 
-      // Subtle beach sand puffs when jumping, landing, or sprinting across the sand
+      // Subtle beach sand puffs when jumping, landing, or sprinting across the sand (skipped on Low for max FPS)
       const transition = pm.consumeGroundTransition(p.isGrounded);
-      if (transition === 'jumped') {
-        this.spawnBurst({ x: p.position.x, y: 0.08, z: p.position.z }, 0xf5d6a0, 5, 2.2, 'sand');
-      } else if (transition === 'landed') {
-        this.spawnBurst({ x: p.position.x, y: 0.08, z: p.position.z }, 0xf2cd91, 6, 2.5, 'sand');
-      } else if (p.isGrounded) {
-        const spd = Math.hypot(p.velocity.x, p.velocity.z);
-        const cd = Math.max(0, (this.sprintDustCooldown.get(p.id) ?? 0) - simDt);
-        if (spd > 4.2 && cd <= 0) {
-          this.spawnBurst({ x: p.position.x, y: 0.06, z: p.position.z }, 0xf5d9a8, 2, 1.3, 'sand');
-          this.sprintDustCooldown.set(p.id, 0.2);
-        } else {
-          this.sprintDustCooldown.set(p.id, cd);
+      if (this.quality !== 'low') {
+        if (transition === 'jumped') {
+          this.spawnBurst({ x: p.position.x, y: 0.08, z: p.position.z }, 0xf5d6a0, 5, 2.2, 'sand');
+        } else if (transition === 'landed') {
+          this.spawnBurst({ x: p.position.x, y: 0.08, z: p.position.z }, 0xf2cd91, 6, 2.5, 'sand');
+        } else if (p.isGrounded) {
+          const spd = Math.hypot(p.velocity.x, p.velocity.z);
+          const cd = Math.max(0, (this.sprintDustCooldown.get(p.id) ?? 0) - simDt);
+          if (spd > 4.2 && cd <= 0) {
+            this.spawnBurst({ x: p.position.x, y: 0.06, z: p.position.z }, 0xf5d9a8, 2, 1.3, 'sand');
+            this.sprintDustCooldown.set(p.id, 0.2);
+          } else {
+            this.sprintDustCooldown.set(p.id, cd);
+          }
         }
       }
     }
@@ -847,7 +866,7 @@ export class SceneRenderer {
     }
     this.ballVisual.dispose();
     this.mapInstance.dispose();
-    this.envTexture.dispose();
+    this.envTexture?.dispose();
     this.particleGeo.dispose();
     this.sandPuffGeo.dispose();
     this.confettiGeo.dispose();

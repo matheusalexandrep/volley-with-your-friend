@@ -1,0 +1,13 @@
+name = "volley-with-your-friend-ws"
+main = "worker/index.ts"
+compatibility_date = "2025-04-01"
+compatibility_flags = ["nodejs_compat"]
+
+[durable_objects]
+bindings = [
+  { name = "VOLLEY_HUB", class_name = "VolleyHubDO" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["VolleyHubDO"]

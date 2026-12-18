@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GAME_CONFIG } from '../game/config';
+import type { GraphicsQuality } from '../game/types';
 import {
   createAntennaTexture,
   createBeachSandTextures,
@@ -19,6 +20,7 @@ export interface MapInstance {
   group: THREE.Group;
   update(timeSec: number, crowdExcitement: number): void;
   triggerNetRipple?(hitX: number, intensity?: number): void;
+  setQuality?(quality: GraphicsQuality): void;
   dispose(): void;
 }
 
@@ -30,6 +32,7 @@ function createOceanMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
+      uLowQuality: { value: 1.0 },
       uSunDir: { value: new THREE.Vector3(0.45, 0.56, -0.69).normalize() },
       uShallowColor: { value: new THREE.Color('#38e2dc') },
       uMidColor: { value: new THREE.Color('#139cd9') },
@@ -39,6 +42,7 @@ function createOceanMaterial(): THREE.ShaderMaterial {
     },
     vertexShader: /* glsl */ `
       uniform float uTime;
+      uniform float uLowQuality;
       varying vec2 vUv;
       varying vec3 vWorldPos;
       varying float vWaveH;
@@ -49,9 +53,12 @@ function createOceanMaterial(): THREE.ShaderMaterial {
         // uv.y = 0 at far horizon, uv.y = 1 at beach shoreline (PlaneGeometry rotated -PI/2 around X)
         float shoreMask = smoothstep(1.0, 0.84, uv.y);
         float w1 = sin(pos.x * 0.17 + uTime * 1.45) * 0.14;
-        float w2 = cos(pos.y * 0.24 - uTime * 1.85 + pos.x * 0.08) * 0.11;
-        float w3 = sin((pos.x - pos.y) * 0.36 + uTime * 2.2) * 0.045;
-        float h = (w1 + w2 + w3) * shoreMask;
+        float h = w1 * shoreMask;
+        if (uLowQuality < 0.5) {
+          float w2 = cos(pos.y * 0.24 - uTime * 1.85 + pos.x * 0.08) * 0.11;
+          float w3 = sin((pos.x - pos.y) * 0.36 + uTime * 2.2) * 0.045;
+          h = (w1 + w2 + w3) * shoreMask;
+        }
         pos.z += h;
         vWaveH = h;
 
@@ -62,6 +69,7 @@ function createOceanMaterial(): THREE.ShaderMaterial {
     `,
     fragmentShader: /* glsl */ `
       uniform float uTime;
+      uniform float uLowQuality;
       uniform vec3 uSunDir;
       uniform vec3 uShallowColor;
       uniform vec3 uMidColor;
@@ -80,6 +88,17 @@ function createOceanMaterial(): THREE.ShaderMaterial {
         // Multi-band cartoon depth gradient
         vec3 col = mix(uShallowColor, uMidColor, smoothstep(0.02, 0.24, distShore));
         col = mix(col, uDeepColor, smoothstep(0.24, 0.72, distShore));
+
+        // Fast cartoon path for Low graphics: keeps depth gradient, animated shore foam & horizon blend
+        if (uLowQuality > 0.5) {
+          float lap = 0.02 + sin(uTime * 1.4 + vWorldPos.x * 0.07) * 0.011;
+          float foamEdge = 1.0 - smoothstep(lap - 0.012, lap + 0.012, distShore);
+          col = mix(col, uFoamColor, foamEdge * 0.85);
+          col = mix(col, uHorizonColor, smoothstep(0.68, 1.0, distShore) * 0.78);
+          float alpha = smoothstep(0.0, 0.014, distShore);
+          gl_FragColor = vec4(col, alpha);
+          return;
+        }
 
         // Subtle stylized caustic / water shimmer cells (cartoon feel, not noisy)
         float p1 = sin(vWorldPos.x * 0.55 + uTime * 1.15) * cos(vWorldPos.z * 0.52 - uTime * 0.95);
@@ -520,6 +539,8 @@ export const BeachMap: MapDefinition = {
     const palmCrowns: THREE.Object3D[] = [];
     const clouds: Array<{ mesh: THREE.Object3D; speed: number; baseY: number; phase: number }> = [];
     const floatingProps: Array<{ mesh: THREE.Object3D; baseY: number; phase: number; drift?: number }> = [];
+    const lowHiddenProps: THREE.Object3D[] = [];
+    const sandBumpMaterials: Array<{ mat: THREE.MeshStandardMaterial; bumpScale: number }> = [];
 
     // --- 1. Cartoon Sky Dome, Radiant Sun & Fluffy Clouds ---
     const skyTex = createCartoonSkyTexture();
@@ -580,32 +601,33 @@ export const BeachMap: MapDefinition = {
     const sandTex = createBeachSandTextures();
     disposableTextures.push(sandTex.map, sandTex.bumpMap);
 
-    const beachSand = new THREE.Mesh(
-      new THREE.PlaneGeometry(180, 120),
-      new THREE.MeshStandardMaterial({
-        map: sandTex.map,
-        bumpMap: sandTex.bumpMap,
-        bumpScale: 0.055,
-        color: 0xf7dca9,
-        roughness: 0.92,
-        metalness: 0.0,
-      })
-    );
+    const beachSandMat = new THREE.MeshStandardMaterial({
+      map: sandTex.map,
+      bumpMap: sandTex.bumpMap,
+      bumpScale: 0.055,
+      color: 0xf7dca9,
+      roughness: 0.92,
+      metalness: 0.0,
+    });
+    sandBumpMaterials.push({ mat: beachSandMat, bumpScale: 0.055 });
+    const beachSand = new THREE.Mesh(new THREE.PlaneGeometry(180, 120), beachSandMat);
     beachSand.rotation.x = -Math.PI / 2;
     beachSand.position.set(0, -0.025, 22);
     beachSand.receiveShadow = true;
     group.add(beachSand);
 
     // Soft transition apron around the playable court (blends groomed court into beach sand)
+    const courtApronMat = new THREE.MeshStandardMaterial({
+      map: sandTex.map,
+      bumpMap: sandTex.bumpMap,
+      bumpScale: 0.032,
+      color: 0xfce4b6,
+      roughness: 0.9,
+    });
+    sandBumpMaterials.push({ mat: courtApronMat, bumpScale: 0.032 });
     const courtApron = new THREE.Mesh(
       new THREE.PlaneGeometry(court.halfWidth * 2 + 5.8, court.halfLength * 2 + 6.4),
-      new THREE.MeshStandardMaterial({
-        map: sandTex.map,
-        bumpMap: sandTex.bumpMap,
-        bumpScale: 0.032,
-        color: 0xfce4b6,
-        roughness: 0.9,
-      })
+      courtApronMat
     );
     courtApron.rotation.x = -Math.PI / 2;
     courtApron.position.y = -0.008;
@@ -613,15 +635,17 @@ export const BeachMap: MapDefinition = {
     group.add(courtApron);
 
     // Groomed inner court sand (slightly brighter golden sand for instant readability)
+    const innerCourtMat = new THREE.MeshStandardMaterial({
+      map: sandTex.map,
+      bumpMap: sandTex.bumpMap,
+      bumpScale: 0.024,
+      color: 0xffebc2,
+      roughness: 0.88,
+    });
+    sandBumpMaterials.push({ mat: innerCourtMat, bumpScale: 0.024 });
     const innerCourt = new THREE.Mesh(
       new THREE.PlaneGeometry(court.halfWidth * 2, court.halfLength * 2),
-      new THREE.MeshStandardMaterial({
-        map: sandTex.map,
-        bumpMap: sandTex.bumpMap,
-        bumpScale: 0.024,
-        color: 0xffebc2,
-        roughness: 0.88,
-      })
+      innerCourtMat
     );
     innerCourt.rotation.x = -Math.PI / 2;
     innerCourt.position.y = 0.002;
@@ -650,6 +674,7 @@ export const BeachMap: MapDefinition = {
       dune.position.set(dx, -0.06, dz);
       dune.receiveShadow = true;
       group.add(dune);
+      lowHiddenProps.push(dune);
     }
 
     // Wet shoreline sand strip (darker damp sand with subtle glossy sheen where waves lap)
@@ -688,6 +713,7 @@ export const BeachMap: MapDefinition = {
     sailboat.position.set(-18, -0.04, -46);
     sailboat.rotation.y = Math.PI * 0.45;
     group.add(sailboat);
+    lowHiddenProps.push(sailboat);
     floatingProps.push({ mesh: sailboat, baseY: -0.04, phase: 0.5, drift: 0.55 });
 
     // Floating colorful beach safety buoys
@@ -700,6 +726,7 @@ export const BeachMap: MapDefinition = {
       );
       buoy.position.set(-22 + i * 15, 0.05, -29 - (i % 2) * 3.5);
       group.add(buoy);
+      lowHiddenProps.push(buoy);
       floatingProps.push({ mesh: buoy, baseY: 0.05, phase: i * 1.4 });
     }
 
@@ -1182,6 +1209,7 @@ export const BeachMap: MapDefinition = {
     chair1.position.set(11.3, 0, 1.5);
     chair1.rotation.y = -Math.PI * 0.42;
     group.add(chair1);
+    lowHiddenProps.push(chair1);
 
     const umb2 = buildUmbrella('#22b8cf', '#ffd43b', woodMat, disposableTextures);
     umb2.position.set(11.0, 0, -5.2);
@@ -1192,17 +1220,20 @@ export const BeachMap: MapDefinition = {
     chair2.position.set(11.6, 0, -6.7);
     chair2.rotation.y = -Math.PI * 0.58;
     group.add(chair2);
+    lowHiddenProps.push(chair2);
 
     // Colorful surfboards planted in the sand near the beach edge
     const surf1 = buildSurfboard(0x22b8cf, 0xffe066);
     surf1.position.set(9.6, -0.15, -15.2);
     surf1.rotation.set(0.14, -0.4, 0.12);
     group.add(surf1);
+    lowHiddenProps.push(surf1);
 
     const surf2 = buildSurfboard(0xff6b6b, 0xffffff);
     surf2.position.set(10.35, -0.18, -14.8);
     surf2.rotation.set(-0.08, -0.75, -0.16);
     group.add(surf2);
+    lowHiddenProps.push(surf2);
 
     // Beach cooler box beside umbrella
     const cooler = new THREE.Group();
@@ -1221,6 +1252,7 @@ export const BeachMap: MapDefinition = {
     cooler.position.set(10.2, 0, 4.15);
     cooler.rotation.y = 0.35;
     group.add(cooler);
+    lowHiddenProps.push(cooler);
 
     // Tropical beach juice kiosk on the far right (LOD-enabled)
     const kioskAwningTex = createStripeTexture('#ff922b', '#fff4e6', 5);
@@ -1229,6 +1261,7 @@ export const BeachMap: MapDefinition = {
     kiosk.position.set(15.6, 0, -10.8);
     kiosk.rotation.y = -Math.PI * 0.34;
     group.add(kiosk);
+    lowHiddenProps.push(kiosk);
 
     // Court perimeter low beach barrier with wooden posts & colorful tournament banner
     const barrierTex = createStripeTexture('#0b7285', '#15aabf', 8);
@@ -1252,9 +1285,42 @@ export const BeachMap: MapDefinition = {
     let netRippleAmp = 0;
     let netRippleHitX = 0;
     let netRippleTime = 0;
+    let isLowQuality = true;
+    let ambientFrameCounter = 0;
+
+    const applyMapQuality = (quality: GraphicsQuality) => {
+      isLowQuality = quality === 'low';
+      oceanMat.uniforms.uLowQuality.value = isLowQuality ? 1.0 : 0.0;
+
+      // Disable sand bump maps on Low quality to skip per-pixel screen-space derivatives
+      for (const entry of sandBumpMaterials) {
+        const wantBump = !isLowQuality ? sandTex.bumpMap : null;
+        if (entry.mat.bumpMap !== wantBump) {
+          entry.mat.bumpMap = wantBump;
+          entry.mat.bumpScale = isLowQuality ? 0 : entry.bumpScale;
+          entry.mat.needsUpdate = true;
+        }
+      }
+
+      // Hide secondary peripheral props on Low quality to cut draw calls & vertex load
+      for (const obj of lowHiddenProps) {
+        obj.visible = !isLowQuality;
+      }
+
+      // Keep half the clouds and half the crowd visible on Low quality (still lively, half the draw calls!)
+      for (let i = 0; i < clouds.length; i++) {
+        clouds[i].mesh.visible = !isLowQuality || i % 2 === 0;
+      }
+      for (let i = 0; i < spectators.length; i++) {
+        spectators[i].mesh.visible = !isLowQuality || i % 2 === 0;
+      }
+    };
+
+    applyMapQuality('low');
 
     return {
       group,
+      setQuality: applyMapQuality,
       triggerNetRipple(hitX: number, intensity = 1.0): void {
         netRippleHitX = Math.max(-court.halfWidth, Math.min(court.halfWidth, hitX));
         netRippleAmp = Math.min(0.28, Math.max(netRippleAmp, 0.14 * intensity));
@@ -1264,31 +1330,7 @@ export const BeachMap: MapDefinition = {
         // Advance Cartoon 3D Ocean Shader
         oceanMat.uniforms.uTime.value = timeSec;
 
-        // Gentle tropical breeze in palm fronds
-        for (let i = 0; i < palmCrowns.length; i++) {
-          palmCrowns[i].rotation.z = Math.sin(timeSec * 1.35 + i) * 0.055;
-          palmCrowns[i].rotation.x = Math.cos(timeSec * 1.05 + i * 0.7) * 0.035;
-        }
-
-        // Drifting cartoon clouds with soft vertical bob
-        for (const c of clouds) {
-          c.mesh.position.x += c.speed * 0.016;
-          c.mesh.position.y = c.baseY + Math.sin(timeSec * 0.4 + c.phase) * 0.35;
-          if (c.mesh.position.x > 84) c.mesh.position.x = -84;
-        }
-
-        // Bobbing sailboat & floating ocean buoys
-        for (const fp of floatingProps) {
-          fp.mesh.position.y = fp.baseY + Math.sin(timeSec * 1.7 + fp.phase) * 0.12;
-          fp.mesh.rotation.z = Math.sin(timeSec * 1.4 + fp.phase) * 0.06;
-          fp.mesh.rotation.x = Math.cos(timeSec * 1.2 + fp.phase) * 0.04;
-          if (fp.drift) {
-            fp.mesh.position.x += fp.drift * 0.016;
-            if (fp.mesh.position.x > 46) fp.mesh.position.x = -46;
-          }
-        }
-
-        // Smooth damped net ripple wave when ball hits the net
+        // Smooth damped net ripple wave when ball hits the net (always 60Hz for crisp feedback)
         if (netRippleAmp > 0.002) {
           netRippleTime += 0.016;
           netRippleAmp *= 0.92;
@@ -1312,10 +1354,45 @@ export const BeachMap: MapDefinition = {
           netPosAttr.needsUpdate = true;
         }
 
+        // On Low quality, throttle ambient prop & crowd animations to every 2nd frame (~30Hz)
+        ambientFrameCounter++;
+        if (isLowQuality && ambientFrameCounter % 2 !== 0) {
+          return;
+        }
+        const driftStep = isLowQuality ? 0.032 : 0.016;
+
+        // Gentle tropical breeze in palm fronds
+        for (let i = 0; i < palmCrowns.length; i++) {
+          palmCrowns[i].rotation.z = Math.sin(timeSec * 1.35 + i) * 0.055;
+          palmCrowns[i].rotation.x = Math.cos(timeSec * 1.05 + i * 0.7) * 0.035;
+        }
+
+        // Drifting cartoon clouds with soft vertical bob
+        for (const c of clouds) {
+          if (!c.mesh.visible) continue;
+          c.mesh.position.x += c.speed * driftStep;
+          c.mesh.position.y = c.baseY + Math.sin(timeSec * 0.4 + c.phase) * 0.35;
+          if (c.mesh.position.x > 84) c.mesh.position.x = -84;
+        }
+
+        // Bobbing sailboat & floating ocean buoys (skipped when hidden on Low)
+        if (!isLowQuality) {
+          for (const fp of floatingProps) {
+            fp.mesh.position.y = fp.baseY + Math.sin(timeSec * 1.7 + fp.phase) * 0.12;
+            fp.mesh.rotation.z = Math.sin(timeSec * 1.4 + fp.phase) * 0.06;
+            fp.mesh.rotation.x = Math.cos(timeSec * 1.2 + fp.phase) * 0.04;
+            if (fp.drift) {
+              fp.mesh.position.x += fp.drift * driftStep;
+              if (fp.mesh.position.x > 46) fp.mesh.position.x = -46;
+            }
+          }
+        }
+
         // Spectator human bounce, head look & cheering arms on points
         const amp = 0.018 + crowdExcitement * 0.17;
         const freq = 2.3 + crowdExcitement * 8.2;
         for (const sp of spectators) {
+          if (!sp.mesh.visible) continue;
           const wave = Math.sin(timeSec * freq + sp.phase);
           sp.mesh.position.y = sp.baseY + Math.abs(wave) * amp;
           sp.head.rotation.y = Math.sin(timeSec * 0.9 + sp.phase) * 0.22;

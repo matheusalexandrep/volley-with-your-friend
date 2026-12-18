@@ -618,6 +618,7 @@ function createEmptyInput() {
 }
 
 // server/ClientSession.ts
+var WS_OPEN = 1;
 var ClientInputQueue = class {
   lastProcessedSeq = -1;
   pending = /* @__PURE__ */ new Map();
@@ -723,7 +724,7 @@ var ClientSession = class {
     this.ws = ws;
   }
   send(msg) {
-    if (this.ws.readyState !== this.ws.OPEN) return;
+    if (this.ws.readyState !== WS_OPEN) return;
     try {
       this.ws.send(encodeMessage(msg));
     } catch {
@@ -5175,7 +5176,8 @@ async function createGameServer(options) {
       const sanitizedName = sanitizePlayerName(msg.name);
       const oldSession = activeClientIdToSession.get(msg.clientId);
       if (oldSession && oldSession !== session) {
-        oldSession.ws.terminate();
+        if (oldSession.ws.terminate) oldSession.ws.terminate();
+        else oldSession.ws.close(4e3, "Replaced by new connection");
         sessions.delete(oldSession);
       }
       session.clientId = msg.clientId;
@@ -5338,13 +5340,14 @@ async function createGameServer(options) {
     const now = Date.now();
     for (const s of sessions) {
       if (now - s.lastActivityAt >= GAME_CONFIG.net.heartbeatTimeoutMs) {
-        s.ws.terminate();
+        if (s.ws.terminate) s.ws.terminate();
+        else s.ws.close(4002, "Heartbeat timeout");
         continue;
       }
-      if (s.ws.readyState === s.ws.OPEN) {
+      if (s.ws.readyState === 1) {
         s.markPingSent?.();
         try {
-          s.ws.ping();
+          s.ws.ping?.();
         } catch {
         }
       }
@@ -5367,7 +5370,8 @@ async function createGameServer(options) {
           roomManager.disposeAll();
           for (const s of sessions) {
             try {
-              s.ws.terminate();
+              if (s.ws.terminate) s.ws.terminate();
+              else s.ws.close(1001, "Server shutting down");
             } catch {
             }
           }
