@@ -285,7 +285,7 @@ var GAME_CONFIG = {
     protocolVersion: 1,
     defaultServerPort: 8080,
     /** Authoritative snapshot broadcast frequency (Hz) */
-    snapshotRateHz: 25,
+    snapshotRateHz: 20,
     /** Client interpolation buffer delay for ball & remote players (ms) */
     interpDelayMs: 100,
     /** Number of recent inputs packed into every client input packet */
@@ -4716,7 +4716,8 @@ var Room = class {
       });
     }
     this.snapshotAccumSec += this.fixedDt;
-    if (this.snapshotAccumSec >= this.snapshotIntervalSec - 1e-6 || events.length > 0 || this.sim.state.spikeCharge !== null) {
+    const targetSnapInterval = this.sim.state.spikeCharge !== null ? Math.min(this.snapshotIntervalSec, 1 / 30) : this.snapshotIntervalSec;
+    if (this.snapshotAccumSec >= targetSnapInterval - 1e-6 || events.length > 0) {
       this.snapshotAccumSec = 0;
       const snap = extractMatchSnapshot(this.sim.state);
       for (const m of this.members.values()) {
@@ -4851,7 +4852,7 @@ var Room = class {
       if (steps >= 5) {
         this.accumulatorSec = 0;
       }
-    }, 8);
+    }, 16);
   }
   stopMatchLoop() {
     if (this.loopTimer !== null) {
