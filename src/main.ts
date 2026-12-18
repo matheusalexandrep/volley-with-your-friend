@@ -32,6 +32,7 @@ import { NetClient } from './net/NetClient';
 import { P2PMesh } from './net/P2PMesh';
 import { syncProfileToCloud } from './net/ProfileSync';
 import type { RoomStatePayload } from './net/protocol';
+import { resolveNetMode, SalaClient, type NetMode } from './net/SalaClient';
 import { SceneRenderer } from './render/SceneRenderer';
 import { UIManager } from './ui/UIManager';
 
@@ -58,6 +59,8 @@ class VolleyApp {
   private readonly sound = new SoundEngine();
   private readonly ui: UIManager;
   private readonly loop: GameLoop;
+  private readonly netMode: NetMode;
+  private readonly salaClient: SalaClient;
   private readonly netClient: NetClient;
   private readonly p2pMesh: P2PMesh;
   private readonly clientId: string;
@@ -108,6 +111,57 @@ class VolleyApp {
       );
     });
     this.sound.setVolume(this.settings.volume);
+    this.netMode = resolveNetMode();
+
+    this.salaClient = new SalaClient(clientId, savedName || 'Jogador', {
+      onStatusChange: (status) => {
+        if (this.netMode !== 'ws') return;
+        this.ui.setConnectionStatus(status);
+      },
+      onError: (_code, message) => {
+        if (this.netMode !== 'ws') return;
+        this.ui.setOnlineError(message);
+      },
+      onRoomState: (room) => {
+        if (this.netMode !== 'ws') return;
+        this.currentRoomState = room;
+        this.ui.setRoomState(room);
+        if (room.phase === 'lobby' && this.ui.getScreen() !== 'lobby') {
+          this.cleanupSession();
+          this.ui.setScreen('lobby');
+        }
+      },
+      onMatchStart: (yourPlayerId, initialState, serverTick) => {
+        if (this.netMode !== 'ws') return;
+        this.startOnlineMatch(yourPlayerId, initialState, serverTick, false);
+      },
+      onSnapshot: (tick, lastProcessedSeq, state, receivedAtMs) => {
+        if (this.netMode !== 'ws') return;
+        this.onlineSession?.onSnapshot(tick, lastProcessedSeq, state, receivedAtMs);
+      },
+      onEvents: (tick, events) => {
+        if (this.netMode !== 'ws') return;
+        this.onlineSession?.onEvents(tick, events);
+      },
+      onMatchEnd: (finalState) => {
+        if (this.netMode !== 'ws') return;
+        this.onlineSession?.onMatchEnd(finalState);
+        this.humanInput.setEnabled(false);
+        this.ui.setScreen('end', finalState);
+      },
+      onPlayerLeft: (_playerId, name) => {
+        if (this.netMode !== 'ws') return;
+        this.ui.showNetNotice(`🤖 ${name} saiu — Bot assumiu o lugar`);
+      },
+      onPlayerReconnected: (_playerId, name) => {
+        if (this.netMode !== 'ws') return;
+        this.ui.showNetNotice(`⚡ ${name} reconectou à sala`);
+      },
+      onChat: (msg) => {
+        if (this.netMode !== 'ws') return;
+        this.ui.addChatMessage(msg);
+      },
+    });
 
     this.netClient = new NetClient(clientId, savedName || 'Jogador', {
       onStatusChange: (status) => {
@@ -224,6 +278,7 @@ class VolleyApp {
       onSavePlayerName: (name) => {
         savePlayerName(name);
         this.netClient.setPlayerName(name);
+        this.salaClient.setPlayerName(name);
         void syncProfileToCloud(clientId, name, this.appearance);
       },
       onStartMatch: (config) => this.startOfflineMatch(config),
@@ -251,29 +306,52 @@ class VolleyApp {
       },
       onSetNetSim: (sim) => {
         this.netClient.setNetSim(sim);
+        this.salaClient.setNetSim(sim);
         this.p2pMesh.setNetSim(sim);
       },
       onUiClick: () => {
         this.sound.unlock();
         this.sound.playUiClick();
       },
-      // Online callbacks
+      // Online callbacks (routed by VITE_NET_MODE=ws|webrtc; WebRTC remains intact as fallback!)
       onEnterOnlineMenu: () => {
-        this.netClient.connect();
+        if (this.netMode === 'webrtc') {
+          this.netClient.connect();
+        }
         this.ui.setScreen('online_menu');
       },
       onLeaveOnlineMenu: () => {
         this.p2pMesh.reset();
         this.currentRoomState = null;
+        this.salaClient.disconnect();
         this.netClient.disconnect();
         this.ui.setRoomState(null);
         this.ui.setScreen('menu');
       },
-      onCreateRoom: (cfg) => this.netClient.createRoom(cfg),
-      onJoinRoom: (code) => this.netClient.joinRoom(code),
-      onQuickMatch: () => this.netClient.quickMatch(),
-      onRefreshRooms: () => this.netClient.listRooms(),
+      onCreateRoom: (cfg) => {
+        if (this.netMode === 'ws') this.salaClient.createRoom(cfg);
+        else this.netClient.createRoom(cfg);
+      },
+      onJoinRoom: (code) => {
+        if (this.netMode === 'ws') this.salaClient.joinRoom(code);
+        else this.netClient.joinRoom(code);
+      },
+      onQuickMatch: () => {
+        if (this.netMode === 'ws') this.salaClient.quickMatch();
+        else this.netClient.quickMatch();
+      },
+      onRefreshRooms: () => {
+        if (this.netMode === 'webrtc') this.netClient.listRooms();
+      },
       onLeaveRoom: () => {
+        if (this.netMode === 'ws') {
+          this.currentRoomState = null;
+          this.salaClient.leaveRoom();
+          this.cleanupSession();
+          this.ui.setRoomState(null);
+          this.ui.setScreen('online_menu');
+          return;
+        }
         if (this.p2pHostSession) {
           this.p2pMesh.broadcastToGuests({ t: 'p2p_return_lobby' }, 'reliable');
         }
@@ -284,10 +362,23 @@ class VolleyApp {
         this.ui.setRoomState(null);
         this.ui.setScreen('online_menu');
       },
-      onChooseSlot: (team, slotIndex) => this.netClient.chooseSlot(team, slotIndex),
-      onSetReady: (ready) => this.netClient.setReady(ready),
-      onUpdateRoomConfig: (cfg) => this.netClient.updateRoomConfig(cfg),
+      onChooseSlot: (team, slotIndex) => {
+        if (this.netMode === 'ws') this.salaClient.chooseSlot(team, slotIndex);
+        else this.netClient.chooseSlot(team, slotIndex);
+      },
+      onSetReady: (ready) => {
+        if (this.netMode === 'ws') this.salaClient.setReady(ready);
+        else this.netClient.setReady(ready);
+      },
+      onUpdateRoomConfig: (cfg) => {
+        if (this.netMode === 'ws') this.salaClient.updateRoomConfig(cfg);
+        else this.netClient.updateRoomConfig(cfg);
+      },
       onStartOnlineMatch: () => {
+        if (this.netMode === 'ws') {
+          this.salaClient.startMatch();
+          return;
+        }
         if (this.currentRoomState && this.p2pMesh.canStartP2PMatch(this.currentRoomState)) {
           this.startP2PHostMatch(this.currentRoomState);
         } else {
@@ -295,8 +386,15 @@ class VolleyApp {
           this.netClient.startMatch();
         }
       },
-      onSendChat: (text) => this.netClient.sendChat(text),
+      onSendChat: (text) => {
+        if (this.netMode === 'ws') this.salaClient.sendChat(text);
+        else this.netClient.sendChat(text);
+      },
       onRequestRematch: () => {
+        if (this.netMode === 'ws') {
+          this.salaClient.requestRematch();
+          return;
+        }
         if (this.isP2PActive) {
           if (this.currentRoomState && this.currentRoomState.hostId === this.clientId) {
             this.handleP2PRematchVote(this.clientId);
@@ -371,6 +469,7 @@ class VolleyApp {
 
     this.ui.setScreen('welcome');
 
+    this.ui.setNetMode(this.netMode);
     this.loop = new GameLoop(
       (simDt, realDt) => this.onFixedTick(simDt, realDt),
       (_alpha, frameDt, timeScale) => this.onRenderFrame(frameDt, timeScale)
@@ -522,7 +621,11 @@ class VolleyApp {
     this.sound.unlock();
     this.cleanupSession();
     this.isP2PActive = useP2P;
-    const transport = useP2P ? this.p2pMesh : this.netClient;
+    const transport = useP2P
+      ? this.p2pMesh
+      : this.netMode === 'ws'
+        ? this.salaClient
+        : this.netClient;
     const online = new OnlineSession(transport, yourPlayerId, initialState, serverTick);
     this.session = online;
     this.onlineSession = online;
@@ -532,6 +635,8 @@ class VolleyApp {
     this.ui.setScreen('playing', initialState);
     if (useP2P) {
       this.ui.showNetNotice('⚡ Conectado direto ao Host via WebRTC P2P');
+    } else if (this.netMode === 'ws') {
+      this.ui.showNetNotice('⚡ Conectado à Sala Dedicada (Cloudflare DO)');
     }
     this.sound.handleEvents([{ type: 'whistle' }], online.getLocalTeam());
   }

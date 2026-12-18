@@ -46,6 +46,7 @@ import type {
   PublicRoomSummary,
   RoomStatePayload,
 } from '../net/protocol';
+import type { NetMode } from '../net/SalaClient';
 
 export type AppScreen =
   | 'welcome'
@@ -175,6 +176,7 @@ export class UIManager {
   private returnFromSettings: AppScreen = 'menu';
 
   // Online UI state
+  private netMode: NetMode = 'ws';
   private connectionStatus: ConnectionStatus = 'disconnected';
   private onlineError: string | null = null;
   private roomState: RoomStatePayload | null = null;
@@ -337,6 +339,15 @@ export class UIManager {
   public closeTrainingMenu(): void {
     this.trainingMenuTab = null;
     this.renderTrainingModal();
+  }
+
+  public setNetMode(mode: NetMode): void {
+    this.netMode = mode;
+    if (this.screen === 'online_menu') {
+      this.renderOnlineMenu();
+    } else if (this.screen === 'lobby') {
+      this.renderLobby();
+    }
   }
 
   public setConnectionStatus(status: ConnectionStatus): void {
@@ -589,14 +600,16 @@ export class UIManager {
   }
 
   private renderOnlineMenu(): void {
+    const isWsRoomMode = this.netMode === 'ws';
     const statusLabel: Record<ConnectionStatus, string> = {
-      connected: 'Conectado ao servidor',
+      connected: isWsRoomMode ? 'Sala DO Conectada' : 'Conectado ao servidor',
       connecting: 'Conectando…',
       reconnecting: 'Reconectando…',
-      disconnected: 'Desconectado',
+      disconnected: isWsRoomMode ? 'Pronto • Sala DO (WS)' : 'Desconectado',
     };
     const isConnected = this.connectionStatus === 'connected';
-    const disabledAttr = !isConnected ? 'disabled style="opacity:0.55;cursor:not-allowed;"' : '';
+    const canAct = isWsRoomMode || isConnected;
+    const disabledAttr = !canAct ? 'disabled style="opacity:0.55;cursor:not-allowed;"' : '';
     const cfg = this.createRoomDraft;
     const diffLabel: Record<BotDifficulty, string> = {
       easy: 'Fácil',
@@ -604,52 +617,58 @@ export class UIManager {
       hard: 'Difícil',
     };
 
-    const roomsHtml = !isConnected
-      ? `<div class="online-rooms-empty">Aguardando conexão com o servidor online…</div>`
-      : this.publicRooms.length === 0
-        ? `<div class="online-rooms-empty">Nenhuma sala pública aberta agora. Crie uma nova sala ao lado ou clique em Partida Rápida!</div>`
-        : this.publicRooms
-            .map((r) => {
-              const inLobby = r.phase === 'lobby';
-              const isFull = r.humanCount >= r.maxPlayers;
-              const canJoin = inLobby && !isFull;
-              return `
-                <div class="online-room-row">
-                  <div class="online-room-info">
-                    <div class="online-room-title">
-                      <span class="online-room-code">${this.escapeHtml(r.code)}</span>
-                      <strong>Sala de ${this.escapeHtml(r.hostName)}</strong>
+    const roomsHtml = isWsRoomMode
+      ? `<div class="online-rooms-empty">
+           <strong>⚡ Servidor de Sala Dedicada (Durable Objects • América do Sul)</strong><br/>
+           Cada sala sobe sob demanda ao criar/entrar e hiberna automaticamente quando vazia.<br/>
+           Crie uma sala ao lado e envie o código para o seu amigo, ou digite o código abaixo!
+         </div>`
+      : !isConnected
+        ? `<div class="online-rooms-empty">Aguardando conexão com o servidor online…</div>`
+        : this.publicRooms.length === 0
+          ? `<div class="online-rooms-empty">Nenhuma sala pública aberta agora. Crie uma nova sala ao lado ou clique em Partida Rápida!</div>`
+          : this.publicRooms
+              .map((r) => {
+                const inLobby = r.phase === 'lobby';
+                const isFull = r.humanCount >= r.maxPlayers;
+                const canJoin = inLobby && !isFull;
+                return `
+                  <div class="online-room-row">
+                    <div class="online-room-info">
+                      <div class="online-room-title">
+                        <span class="online-room-code">${this.escapeHtml(r.code)}</span>
+                        <strong>Sala de ${this.escapeHtml(r.hostName)}</strong>
+                      </div>
+                      <div class="online-room-meta">
+                        <span>${r.teamFormat}v${r.teamFormat}</span>
+                        <span>• ${r.pointsPerSet} pts / Md${r.bestOf}</span>
+                        <span>• ${r.humanCount}/${r.maxPlayers} jogadores</span>
+                        <span>• ${r.fillWithBots ? `🤖 Bots (${diffLabel[r.difficulty]})` : 'Sem Bots'}</span>
+                      </div>
                     </div>
-                    <div class="online-room-meta">
-                      <span>${r.teamFormat}v${r.teamFormat}</span>
-                      <span>• ${r.pointsPerSet} pts / Md${r.bestOf}</span>
-                      <span>• ${r.humanCount}/${r.maxPlayers} jogadores</span>
-                      <span>• ${r.fillWithBots ? `🤖 Bots (${diffLabel[r.difficulty]})` : 'Sem Bots'}</span>
-                    </div>
+                    <button
+                      type="button"
+                      class="btn ${canJoin ? 'btn-teal' : 'btn-secondary'} online-room-join-btn"
+                      data-join-public="${this.escapeHtml(r.code)}"
+                      ${!canJoin ? 'disabled style="opacity:0.5;cursor:not-allowed;"' : ''}
+                    >
+                      ${!inLobby ? 'Em jogo' : isFull ? 'Lotada' : 'Entrar'}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    class="btn ${canJoin ? 'btn-teal' : 'btn-secondary'} online-room-join-btn"
-                    data-join-public="${this.escapeHtml(r.code)}"
-                    ${!canJoin ? 'disabled style="opacity:0.5;cursor:not-allowed;"' : ''}
-                  >
-                    ${!inLobby ? 'Em jogo' : isFull ? 'Lotada' : 'Entrar'}
-                  </button>
-                </div>
-              `;
-            })
-            .join('');
+                `;
+              })
+              .join('');
 
     this.root.innerHTML = `
       <div class="screen-overlay">
         <div class="card card-lobby online-hub-card">
           <div class="lobby-header">
             <div>
-              <div class="brand-badge">🌐 Multiplayer Online</div>
+              <div class="brand-badge">${isWsRoomMode ? '⚡ Multiplayer Online • Sala DO (WS)' : '🌐 Multiplayer Online • WebRTC P2P'}</div>
               <h2 class="title-lg" style="margin-bottom:0;">Jogar Online</h2>
             </div>
             <span class="status-pill">
-              <span class="status-dot ${this.connectionStatus}"></span>
+              <span class="status-dot ${isWsRoomMode && this.connectionStatus === 'disconnected' ? 'connected' : this.connectionStatus}"></span>
               ${statusLabel[this.connectionStatus]}
             </span>
           </div>
@@ -659,10 +678,12 @@ export class UIManager {
           <div class="online-hub-grid">
             <div class="online-panel-box">
               <div class="online-panel-head">
-                <div class="online-panel-title">📋 Salas Abertas (${this.publicRooms.length})</div>
-                <button type="button" class="btn btn-ghost" style="padding:4px 10px;font-size:12px;" id="btn-refresh-rooms" ${disabledAttr}>
-                  🔄 Atualizar
-                </button>
+                <div class="online-panel-title">${isWsRoomMode ? '⚡ Salas Dedicadas (Durable Objects)' : `📋 Salas Abertas (${this.publicRooms.length})`}</div>
+                ${
+                  isWsRoomMode
+                    ? ''
+                    : `<button type="button" class="btn btn-ghost" style="padding:4px 10px;font-size:12px;" id="btn-refresh-rooms" ${disabledAttr}>🔄 Atualizar</button>`
+                }
               </div>
               <div class="online-rooms-list">${roomsHtml}</div>
 
@@ -806,14 +827,14 @@ export class UIManager {
     });
 
     document.getElementById('btn-quick-match')?.addEventListener('click', () => {
-      if (!isConnected) return;
+      if (!canAct) return;
       this.actions.onUiClick();
       this.onlineError = null;
       this.actions.onQuickMatch();
     });
 
     document.getElementById('btn-create-room')?.addEventListener('click', () => {
-      if (!isConnected) return;
+      if (!canAct) return;
       this.actions.onUiClick();
       this.onlineError = null;
       this.actions.onCreateRoom({ ...this.createRoomDraft });
@@ -821,11 +842,11 @@ export class UIManager {
 
     document.getElementById('join-code-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
-      if (!isConnected) return;
+      if (!canAct) return;
       const input = document.getElementById('room-code-input') as HTMLInputElement;
       const code = input.value.trim().toUpperCase();
-      if (code.length < 4) {
-        this.setOnlineError('Digite o código de 5 caracteres da sala.');
+      if (code.length < 3) {
+        this.setOnlineError('Digite o código da sala (ex.: K7Q2M).');
         return;
       }
       this.actions.onUiClick();
@@ -872,7 +893,9 @@ export class UIManager {
           const cls = isMe ? 'slot-card slot-me' : isOpen ? 'slot-card slot-open' : 'slot-card';
           let p2pBadge = '';
           if (s.clientId) {
-            if (isSlotHost) {
+            if (this.netMode === 'ws') {
+              p2pBadge = `<span style="color:#63e6be;font-size:11px;font-weight:700;">⚡ DO</span>`;
+            } else if (isSlotHost) {
               p2pBadge = `<span style="color:#63e6be;font-size:11px;font-weight:700;">⚡ Host</span>`;
             } else {
               const peerIdToCheck = isHost ? s.clientId : room.hostId;
@@ -1021,7 +1044,7 @@ export class UIManager {
             ${
               isHost
                 ? `<button type="button" class="btn btn-primary" style="flex:1;${!canStart ? 'opacity:0.5;cursor:not-allowed;' : ''}" id="btn-lobby-start" ${!canStart ? 'disabled' : ''}>
-                     ${allP2PReady ? 'Iniciar Partida ⚡ P2P' : 'Iniciar Partida 🏐'}
+                     ${this.netMode === 'ws' ? 'Iniciar Partida ⚡ DO' : allP2PReady ? 'Iniciar Partida ⚡ P2P' : 'Iniciar Partida 🏐'}
                    </button>`
                 : `<button type="button" class="btn ${myReady ? 'btn-secondary' : 'btn-teal'}" style="flex:1;" id="btn-lobby-ready">
                      ${myReady ? '✓ Pronto (Cancelar)' : 'Marcar Pronto'}
