@@ -305,8 +305,8 @@ var GAME_CONFIG = {
     reconnectMaxMs: 8e3,
     reconnectGraceMs: 6e4,
     emptyRoomTtlMs: 6e4,
-    /** Security & anti-spam limits */
-    maxMessageBytes: 4096,
+    /** Security & anti-spam limits (16 KB allows WebRTC SDP signaling offers/answers) */
+    maxMessageBytes: 16384,
     maxInputsPerSec: 120,
     maxChatPer10Sec: 5,
     maxChatLength: 120,
@@ -355,6 +355,22 @@ function decodeMessage(raw) {
 // src/net/protocol.ts
 import { z } from "zod";
 var PROTOCOL_VERSION = GAME_CONFIG.net.protocolVersion;
+var RtcSignalPayloadSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("offer"),
+    sdp: z.string().min(10).max(12e3)
+  }),
+  z.object({
+    type: z.literal("answer"),
+    sdp: z.string().min(10).max(12e3)
+  }),
+  z.object({
+    type: z.literal("candidate"),
+    candidate: z.string().max(1500),
+    sdpMid: z.string().nullable().optional(),
+    sdpMLineIndex: z.number().int().nullable().optional()
+  })
+]);
 var MatchConfigOnlineSchema = z.object({
   teamFormat: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
   difficulty: z.enum(["easy", "medium", "hard"]),
@@ -459,6 +475,12 @@ var ClientMessageSchema = z.discriminatedUnion("t", [
   z.object({
     t: z.literal("pause_vote"),
     v: z.number().int()
+  }),
+  z.object({
+    t: z.literal("rtc_signal"),
+    v: z.number().int(),
+    toClientId: z.string().min(4).max(64),
+    signal: RtcSignalPayloadSchema
   })
 ]);
 function validateClientMessage(raw) {
@@ -5349,6 +5371,20 @@ async function createGameServer(options) {
         break;
       }
       case "pause_vote": {
+        break;
+      }
+      case "rtc_signal": {
+        const room = session.roomCode ? roomManager.getRoom(session.roomCode) : void 0;
+        if (!room || !room.hasClient(msg.toClientId)) return;
+        const target = activeClientIdToSession.get(msg.toClientId);
+        if (target && target.authenticated) {
+          target.send({
+            t: "rtc_signal",
+            v: PROTOCOL_VERSION,
+            fromClientId: session.clientId,
+            signal: msg.signal
+          });
+        }
         break;
       }
     }
