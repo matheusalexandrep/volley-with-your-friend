@@ -81,10 +81,21 @@ export class LocalPredictor {
       freezeMovement: boolean;
     }
   ): { command: InputCommand; redundantBatch: InputCommand[] } {
+    const r3 = (v: number) => Math.round(v * 1000) / 1000;
+    const quantizedInput: PlayerInput = {
+      ...input,
+      moveX: r3(input.moveX),
+      moveZ: r3(input.moveZ),
+      aimX: r3(input.aimX),
+      aimDepth: r3(input.aimDepth),
+      setTargetX: r3(input.setTargetX),
+      setTargetZ: r3(input.setTargetZ),
+    };
+
     const command: InputCommand = {
       seq: this.nextSeq++,
       tick: localTick,
-      input: { ...input },
+      input: quantizedInput,
     };
 
     this.pending.push(command);

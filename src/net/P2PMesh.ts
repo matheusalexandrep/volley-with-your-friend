@@ -299,6 +299,10 @@ export class P2PMesh implements OnlineTransport {
     if (!link) return false;
     const ch = channel === 'realtime' ? link.realtime : link.reliable;
     if (!ch || ch.readyState !== 'open') return false;
+    // Drop stale realtime UDP packets if SCTP send buffer is congested (prevents bufferbloat lag)
+    if (channel === 'realtime' && ch.bufferedAmount > 24576 && msg.t !== 'p2p_ping' && msg.t !== 'p2p_pong') {
+      return false;
+    }
     try {
       ch.send(JSON.stringify(msg));
       return true;
@@ -312,6 +316,7 @@ export class P2PMesh implements OnlineTransport {
     for (const link of this.peers.values()) {
       const ch = channel === 'realtime' ? link.realtime : link.reliable;
       if (ch && ch.readyState === 'open') {
+        if (channel === 'realtime' && ch.bufferedAmount > 24576) continue;
         try {
           ch.send(payload);
         } catch {

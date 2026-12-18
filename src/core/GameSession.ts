@@ -26,6 +26,7 @@ export interface NetDebugStats {
   status: ConnectionStatus;
   transportKind?: 'server' | 'p2p_host' | 'p2p_guest';
   rttMs: number;
+  interpDelayMs?: number;
   serverTick: number;
   localTick: number;
   snapshotsPerSec: number;
@@ -46,6 +47,12 @@ export interface GameSession {
   readonly localPlayerId: string;
   getLocalTeam(): TeamId;
   step(simDt: number, humanInput: PlayerInput, realDt?: number): SimEvent[];
+  flushInputs?(): void;
+  getQuickPhaseState?(): {
+    phase: MatchState['phase'];
+    spikeCharge: MatchState['spikeCharge'];
+    teamSides: MatchState['teamSides'];
+  };
   getRenderState(nowMs?: number): MatchState;
   getNetDebugStats(): NetDebugStats | null;
   setSpikeSlowMoEnabled?(enabled: boolean): void;
@@ -120,6 +127,7 @@ export class OnlineSession implements GameSession {
   private localTick: number;
   private serverTick: number;
   private queuedEvents: SimEvent[] = [];
+  private pendingOutboundInputs: InputCommand[] = [];
   private lastKnownPhase: MatchState['phase'];
 
   constructor(
@@ -153,6 +161,9 @@ export class OnlineSession implements GameSession {
     receivedAtMs: number
   ): void {
     this.serverTick = tick;
+    if (Math.abs(this.localTick - tick) > 25) {
+      this.localTick = tick;
+    }
     this.snapshotBuffer.push(tick, snapshot, receivedAtMs);
 
     const authLocal = snapshot.players.find((p) => p.id === this.localPlayerId);
@@ -226,11 +237,40 @@ export class OnlineSession implements GameSession {
       freezeMovement,
     });
 
-    this.transport.sendInputs(redundantBatch);
+    // Merge into per-frame outbound batch (deduped by seq) so multi-step frames never flood 5× packets in 1 ms
+    for (const cmd of redundantBatch) {
+      if (!this.pendingOutboundInputs.some((c) => c.seq === cmd.seq)) {
+        this.pendingOutboundInputs.push(cmd);
+      }
+    }
+    while (this.pendingOutboundInputs.length > 6) {
+      this.pendingOutboundInputs.shift();
+    }
 
     const out = this.queuedEvents;
     this.queuedEvents = [];
     return out;
+  }
+
+  /** Flushes all predicted inputs accumulated during this frame as a single compact packet */
+  public flushInputs(): void {
+    if (this.pendingOutboundInputs.length === 0) return;
+    this.transport.sendInputs(this.pendingOutboundInputs);
+    this.pendingOutboundInputs = [];
+  }
+
+  /** Zero-allocation phase/spikeCharge/teamSides lookup for onFixedTick & mousemove aim projection */
+  public getQuickPhaseState(): {
+    phase: MatchState['phase'];
+    spikeCharge: MatchState['spikeCharge'];
+    teamSides: MatchState['teamSides'];
+  } {
+    const latest = this.snapshotBuffer.getLatest()?.state;
+    return {
+      phase: latest?.phase ?? this.baseState.phase,
+      spikeCharge: latest?.spikeCharge ?? this.baseState.spikeCharge,
+      teamSides: latest?.teamSides ?? this.baseState.teamSides,
+    };
   }
 
   public getRenderState(nowMs = performance.now()): MatchState {
@@ -276,6 +316,7 @@ export class OnlineSession implements GameSession {
       status: this.transport.getStatus(),
       transportKind: this.transport.transportKind,
       rttMs: this.transport.rttMs,
+      interpDelayMs: this.snapshotBuffer.getEffectiveDelayMs(),
       serverTick: this.serverTick,
       localTick: this.localTick,
       snapshotsPerSec: this.transport.getSnapshotsPerSec(),
@@ -322,7 +363,7 @@ export class P2PHostSession implements GameSession {
   private readonly onMatchEnded?: (finalState: MatchState) => void;
 
   private snapshotAccumSec = 0;
-  private readonly snapshotIntervalSec = 1 / 30; // Smooth 30 Hz direct P2P UDP snapshots
+  private readonly snapshotIntervalSec = 1 / 25; // Crisp 25 Hz direct P2P UDP snapshots (low CPU & bandwidth)
   private matchEnded = false;
 
   constructor(
@@ -504,9 +545,10 @@ export class P2PHostSession implements GameSession {
       status: 'connected',
       transportKind: 'p2p_host',
       rttMs: 0,
+      interpDelayMs: 0,
       serverTick: this.sim.state.tick,
       localTick: this.sim.state.tick,
-      snapshotsPerSec: 30,
+      snapshotsPerSec: 25,
       avgPacketBytes: this.mesh.getAvgPacketBytes(),
       pendingInputs: 0,
       predictionErrorMeters: 0,

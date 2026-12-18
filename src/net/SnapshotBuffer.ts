@@ -26,25 +26,54 @@ function lerpAngle(a: number, b: number, t: number): number {
 }
 
 /**
- * Buffers incoming 25 Hz authoritative snapshots and interpolates remote players
- * and the ball ~100 ms behind real time for smooth motion.
+ * Buffers incoming 20-25 Hz authoritative snapshots and interpolates remote players
+ * and the ball with adaptive jitter-aware delay (~48 ms on clean P2P, scaling up to
+ * ~115 ms on jittery links) so motion stays crisp without artificial latency.
  * Caps ball extrapolation at max 1 snapshot interval and recomputes landing prediction locally.
  */
 export class SnapshotBuffer {
   private readonly buffer: TimedSnapshot[] = [];
   private readonly maxSize = 24;
-  private readonly interpDelayMs = GAME_CONFIG.net.interpDelayMs;
+  private readonly minInterpDelayMs = 46;
+  private readonly maxInterpDelayMs = Math.max(115, GAME_CONFIG.net.interpDelayMs);
+  private avgIntervalMs = 40;
+  private jitterMs = 6;
+  private adaptiveDelayMs = 58;
   private readonly maxExtrapSec =
     GAME_CONFIG.net.maxBallExtrapSnapshots / GAME_CONFIG.net.snapshotRateHz;
 
   public reset(): void {
     this.buffer.length = 0;
+    this.avgIntervalMs = 40;
+    this.jitterMs = 6;
+    this.adaptiveDelayMs = 58;
+  }
+
+  public getEffectiveDelayMs(): number {
+    return Math.round(this.adaptiveDelayMs);
   }
 
   public push(tick: number, state: MatchSnapshot, receivedAtMs: number): void {
     // Discard out-of-order stale snapshots
     if (this.buffer.length > 0 && tick <= this.buffer[this.buffer.length - 1].tick) {
       return;
+    }
+    if (this.buffer.length > 0) {
+      const prev = this.buffer[this.buffer.length - 1];
+      const deltaMs = receivedAtMs - prev.receivedAtMs;
+      if (deltaMs > 5 && deltaMs < 250) {
+        const err = Math.abs(deltaMs - this.avgIntervalMs);
+        this.avgIntervalMs = this.avgIntervalMs * 0.85 + deltaMs * 0.15;
+        this.jitterMs = this.jitterMs * 0.85 + err * 0.15;
+        const target = clamp(
+          this.avgIntervalMs * 1.15 + this.jitterMs * 2.0,
+          this.minInterpDelayMs,
+          this.maxInterpDelayMs
+        );
+        // Expand quickly on jitter spikes, relax gently back down when steady
+        const rate = target > this.adaptiveDelayMs ? 0.3 : 0.08;
+        this.adaptiveDelayMs = lerp(this.adaptiveDelayMs, target, rate);
+      }
     }
     this.buffer.push({ receivedAtMs, tick, state });
     if (this.buffer.length > this.maxSize) {
@@ -72,7 +101,7 @@ export class SnapshotBuffer {
     if (this.buffer.length === 0) return baseState;
 
     const latest = this.buffer[this.buffer.length - 1];
-    const renderTime = nowMs - this.interpDelayMs;
+    const renderTime = nowMs - this.adaptiveDelayMs;
 
     // Find bracketing snapshots [prev, next] around renderTime
     let prev = this.buffer[0];

@@ -217,7 +217,14 @@ export function loadSettings(): UserSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
-    const parsed = JSON.parse(raw) as Partial<UserSettings>;
+    const parsed = JSON.parse(raw) as Partial<UserSettings> & { qualityMigratedV2?: boolean };
+    // Migrate legacy pre-optimization saved settings (which defaulted to 'high') once to 'low'
+    // while preserving any explicit user selection saved afterwards.
+    const quality =
+      parsed.qualityMigratedV2 &&
+      (parsed.quality === 'low' || parsed.quality === 'medium' || parsed.quality === 'high')
+        ? parsed.quality
+        : DEFAULT_SETTINGS.quality;
     return {
       volume:
         typeof parsed.volume === 'number'
@@ -227,10 +234,7 @@ export function loadSettings(): UserSettings {
         typeof parsed.sensitivity === 'number'
           ? Math.max(0.3, Math.min(2.0, parsed.sensitivity))
           : DEFAULT_SETTINGS.sensitivity,
-      quality:
-        parsed.quality === 'low' || parsed.quality === 'medium' || parsed.quality === 'high'
-          ? parsed.quality
-          : DEFAULT_SETTINGS.quality,
+      quality,
       spikeSlowMo: true,
     };
   } catch {
@@ -240,7 +244,7 @@ export function loadSettings(): UserSettings {
 
 export function saveSettings(settings: UserSettings): void {
   try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings, qualityMigratedV2: true }));
   } catch {
     // Ignore storage errors
   }

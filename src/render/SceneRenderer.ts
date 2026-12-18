@@ -79,10 +79,17 @@ export class SceneRenderer {
   private elapsedMenuSec = 0;
   private quality: GraphicsQuality = 'low';
 
-  constructor(container: HTMLElement, mapDef: MapDefinition = BeachMap) {
+  constructor(
+    container: HTMLElement,
+    mapDef: MapDefinition = BeachMap,
+    initialQuality: GraphicsQuality = 'low'
+  ) {
     this.container = container;
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: initialQuality !== 'low',
+      powerPreference: 'high-performance',
+    });
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -126,16 +133,19 @@ export class SceneRenderer {
     this.debugOverlay = new DebugOverlay3D();
     this.scene.add(this.debugOverlay.group);
 
-    this.applyQuality('low');
+    this.applyQuality(initialQuality);
     window.addEventListener('resize', this.onResize);
   }
 
   public applyQuality(quality: GraphicsQuality): void {
     this.quality = quality;
+    if (typeof document !== 'undefined') {
+      document.body.classList.toggle('quality-low', quality === 'low');
+    }
     const dpr = window.devicePixelRatio || 1;
     if (quality === 'low') {
-      // Fast low-overhead path: 1x pixel ratio, no shadow map pass, no PMREM IBL, simplified ocean & props
-      this.renderer.setPixelRatio(Math.min(dpr, 1));
+      // Fast low-overhead path: 0.9x max pixel ratio, no shadow map pass, no PMREM IBL, no CSS blur readbacks
+      this.renderer.setPixelRatio(Math.min(dpr, 0.9));
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
       this.scene.environment = null;

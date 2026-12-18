@@ -84,18 +84,20 @@ class VolleyApp {
     const clientId = loadOrCreateClientId();
     this.clientId = clientId;
 
-    this.renderer = new SceneRenderer(canvasContainer);
+    this.renderer = new SceneRenderer(canvasContainer, undefined, this.settings.quality);
     this.renderer.applyQuality(this.settings.quality);
     this.renderer.setLocalAppearance(this.appearance);
 
     this.humanInput = new HumanInput(this.renderer.renderer.domElement);
     this.humanInput.setSensitivity(this.settings.sensitivity);
     this.humanInput.setAimProjector((ndcX, ndcY, sensitivity) => {
-      const state = this.session?.getRenderState();
+      const quick = this.session?.getQuickPhaseState
+        ? this.session.getQuickPhaseState()
+        : this.session?.getRenderState();
       const localTeam = this.session?.getLocalTeam() ?? 'A';
-      const localSide = state ? state.teamSides[localTeam] : 1;
+      const localSide = quick ? quick.teamSides[localTeam] : 1;
       const isServePrep =
-        state?.phase === 'serve_ready' &&
+        quick?.phase === 'serve_ready' &&
         (!this.trainingSession || this.trainingSession.getConfig().activity === 'serve');
       return this.renderer.projectPointerToCourtAim(
         ndcX,
@@ -687,8 +689,11 @@ class VolleyApp {
 
     // Global 0.5x applies only while charging the spike bar; after release, ONLY the ball is slowed
     // inside MatchSim while the rest of the game (players, camera, audio) runs at full 1.0x speed!
-    const state = this.session.getRenderState();
-    const sc = state.spikeCharge;
+    // Use lightweight phase peek so online mode never runs full snapshot interpolation + predictBallLanding per fixed tick!
+    const quick = this.session.getQuickPhaseState
+      ? this.session.getQuickPhaseState()
+      : this.session.getRenderState();
+    const sc = quick.spikeCharge;
     const chargeSlowMo = Boolean(sc && sc.useSlowMo);
     this.loop.setDynamicTimeScale(
       chargeSlowMo ? GAME_CONFIG.touch.spike.spikeSlowMoTimeScale : 1.0
@@ -704,18 +709,19 @@ class VolleyApp {
     );
     this.sound.updateSpikeChargeRiser(localChargingSpike, sc?.power ?? 0, inGold);
 
-    if (this.session.mode === 'offline' && state.phase === 'match_over') {
+    if (this.session.mode === 'offline' && quick.phase === 'match_over') {
       this.loop.resetDynamicTimeScale();
       this.sound.setSlowMoAudio(false);
       this.sound.updateSpikeChargeRiser(false, 0, false);
       this.humanInput.setEnabled(false);
-      this.ui.setScreen('end', state);
+      this.ui.setScreen('end', this.session.getRenderState());
     }
   }
 
   private onRenderFrame(frameDt: number, timeScale: number): void {
     const screen = this.ui.getScreen();
     if (this.session && (screen === 'playing' || screen === 'paused')) {
+      this.session.flushInputs?.();
       const state = this.session.getRenderState(performance.now());
       const netStats = this.session.getNetDebugStats();
       const simPaused = this.session.mode !== 'online' && this.loop.isPaused();

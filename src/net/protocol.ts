@@ -420,12 +420,24 @@ export function sanitizeChatText(raw: string): string {
     .slice(0, GAME_CONFIG.net.maxChatLength);
 }
 
+function r2(v: number): number {
+  return Math.round(v * 100) / 100;
+}
+
+function r3(v: number): number {
+  return Math.round(v * 1000) / 1000;
+}
+
+function roundVec3(v: { x: number; y: number; z: number }): { x: number; y: number; z: number } {
+  return { x: r3(v.x), y: r3(v.y), z: r3(v.z) };
+}
+
 export function extractMatchSnapshot(state: MatchState): MatchSnapshot {
   return {
     tick: state.tick,
-    elapsedSec: state.elapsedSec,
+    elapsedSec: r2(state.elapsedSec),
     phase: state.phase,
-    phaseTimer: state.phaseTimer,
+    phaseTimer: r2(state.phaseTimer),
     teamSides: { A: state.teamSides.A, B: state.teamSides.B },
     score: { A: state.score.A, B: state.score.B },
     setsWon: { A: state.setsWon.A, B: state.setsWon.B },
@@ -433,21 +445,21 @@ export function extractMatchSnapshot(state: MatchState): MatchSnapshot {
     setHistory: state.setHistory.map((h) => ({ a: h.a, b: h.b })),
     servingTeam: state.servingTeam,
     activeServerId: state.activeServerId,
-    serveCharge: state.serveCharge,
+    serveCharge: r3(state.serveCharge),
     serveCharging: state.serveCharging,
     serveTossed: state.serveTossed,
-    serveAimTarget: { ...state.serveAimTarget },
+    serveAimTarget: roundVec3(state.serveAimTarget),
     serveTossCharging: state.serveTossCharging,
-    serveTossHeight: state.serveTossHeight,
-    serveTossTarget: { ...state.serveTossTarget },
-    serveClockRemaining: state.serveClockRemaining,
+    serveTossHeight: r3(state.serveTossHeight),
+    serveTossTarget: roundVec3(state.serveTossTarget),
+    serveClockRemaining: r2(state.serveClockRemaining),
     currentSideTeam: state.currentSideTeam,
     teamTouchCount: state.teamTouchCount,
     lastTouchPlayerId: state.lastTouchPlayerId,
     ball: {
-      position: { ...state.ball.position },
-      velocity: { ...state.ball.velocity },
-      spin: { ...state.ball.spin },
+      position: roundVec3(state.ball.position),
+      velocity: roundVec3(state.ball.velocity),
+      spin: roundVec3(state.ball.spin),
       inPlay: state.ball.inPlay,
       lastTouchedByTeam: state.ball.lastTouchedByTeam,
       lastTouchedByPlayerId: state.ball.lastTouchedByPlayerId,
@@ -462,38 +474,48 @@ export function extractMatchSnapshot(state: MatchState): MatchSnapshot {
       team: p.team,
       slotIndex: p.slotIndex,
       controller: p.controller,
-      position: { ...p.position },
-      velocity: { ...p.velocity },
-      facingYaw: p.facingYaw,
+      position: roundVec3(p.position),
+      velocity: roundVec3(p.velocity),
+      facingYaw: r3(p.facingYaw),
       isGrounded: p.isGrounded,
-      diveTimer: p.diveTimer,
-      diveRecoveryTimer: p.diveRecoveryTimer,
-      diveCooldownTimer: p.diveCooldownTimer,
-      diveDirX: p.diveDirX,
-      diveDirZ: p.diveDirZ,
-      touchCooldown: p.touchCooldown,
+      diveTimer: r3(p.diveTimer),
+      diveRecoveryTimer: r3(p.diveRecoveryTimer),
+      diveCooldownTimer: r2(p.diveCooldownTimer),
+      diveDirX: r2(p.diveDirX),
+      diveDirZ: r2(p.diveDirZ),
+      touchCooldown: r2(p.touchCooldown),
       setCharging: p.setCharging,
-      setCharge: p.setCharge,
-      setAimTarget: { ...p.setAimTarget },
+      setCharge: r3(p.setCharge),
+      setAimTarget: roundVec3(p.setAimTarget),
       lastAction: p.lastAction,
-      actionAnimTimer: p.actionAnimTimer,
+      actionAnimTimer: r3(p.actionAnimTimer),
       isBlocking: p.isBlocking,
       isFrontRow: p.isFrontRow,
       aiRole: p.aiRole,
       aiState: p.aiState,
-      aiTargetX: p.aiTargetX,
-      aiTargetZ: p.aiTargetZ,
+      aiTargetX: r2(p.aiTargetX),
+      aiTargetZ: r2(p.aiTargetZ),
     })),
     stats: {
       A: { ...state.stats.A },
       B: { ...state.stats.B },
     },
     spikeCharge: state.spikeCharge
-      ? { ...state.spikeCharge, predictedLanding: { ...state.spikeCharge.predictedLanding } }
+      ? {
+          ...state.spikeCharge,
+          power: r3(state.spikeCharge.power),
+          realElapsedSec: r3(state.spikeCharge.realElapsedSec),
+          durationSec: r2(state.spikeCharge.durationSec),
+          timingOffsetSec: r3(state.spikeCharge.timingOffsetSec),
+          predictedLanding: roundVec3(state.spikeCharge.predictedLanding),
+        }
       : null,
-    postSpikeSlowMoTimer: state.postSpikeSlowMoTimer,
+    postSpikeSlowMoTimer: r2(state.postSpikeSlowMoTimer),
     incomingSpikeTarget: state.incomingSpikeTarget
-      ? { ...state.incomingSpikeTarget, landingPos: { ...state.incomingSpikeTarget.landingPos } }
+      ? {
+          ...state.incomingSpikeTarget,
+          landingPos: roundVec3(state.incomingSpikeTarget.landingPos),
+        }
       : null,
     winner: state.winner,
   };

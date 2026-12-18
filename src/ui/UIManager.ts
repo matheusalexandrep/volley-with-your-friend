@@ -189,6 +189,7 @@ export class UIManager {
   private showGhost = true;
   private netNoticeText: string | null = null;
   private netNoticeTimer = 0;
+  private debugUpdateAccum = 1;
 
   // Training UI state
   private trainingConfig: TrainingConfig = getDefaultTrainingConfig('serve');
@@ -2232,14 +2233,21 @@ export class UIManager {
       r.pointBanner.style.display = 'none';
     }
 
-    // F1 Debug Panel
+    // F1 Debug Panel (throttled to ~6.5 Hz so DOM innerHTML rebuilds never steal frame time)
     r.debugPanel.style.display = debugVisible ? 'block' : 'none';
     if (debugVisible) {
+      this.debugUpdateAccum += dt;
+      if (this.debugUpdateAccum < 0.15) {
+        return;
+      }
+      this.debugUpdateAccum = 0;
+
       const fpsEl = document.getElementById('dbg-fps-badge');
       if (fpsEl) {
+        const qTag = this.settings.quality === 'low' ? 'BAIXO' : this.settings.quality === 'medium' ? 'MÉDIO' : 'ALTO';
         fpsEl.textContent = this.isOnlineMatch
-          ? `${fps} FPS`
-          : `${fps} FPS ${slowMo ? '(0.35x)' : '(1.0x)'}`;
+          ? `${fps} FPS • ${qTag}`
+          : `${fps} FPS • ${qTag} ${slowMo ? '(0.35x)' : '(1.0x)'}`;
       }
 
       const b = state.ball;
@@ -2285,10 +2293,18 @@ export class UIManager {
 
       if (netStats) {
         const tickDelta = netStats.localTick - netStats.serverTick;
+        const modeTag =
+          netStats.transportKind === 'p2p_host'
+            ? '⚡ P2P HOST'
+            : netStats.transportKind === 'p2p_guest'
+              ? '⚡ P2P DIRETO'
+              : '🌐 SERVIDOR';
+        const interpText =
+          typeof netStats.interpDelayMs === 'number' ? ` | Interp: ${netStats.interpDelayMs} ms` : '';
         r.debugNetBody.innerHTML = `
           <div class="debug-section">
-            <div style="color:#ffd43b;font-weight:700;">Rede (${netStats.status.toUpperCase()}):</div>
-            <div>RTT: <strong>${netStats.rttMs} ms</strong> | Snapshots/s: <strong>${netStats.snapshotsPerSec}</strong></div>
+            <div style="color:#ffd43b;font-weight:700;">Rede • ${modeTag} (${netStats.status.toUpperCase()}):</div>
+            <div>RTT: <strong>${netStats.rttMs} ms</strong>${interpText} | Snaps/s: <strong>${netStats.snapshotsPerSec}</strong></div>
             <div>Server Tick: ${netStats.serverTick} | Local: ${netStats.localTick} (Δ ${tickDelta >= 0 ? '+' : ''}${tickDelta})</div>
             <div>Avg Packet: ${netStats.avgPacketBytes} B | Pending Seq: ${netStats.pendingInputs}</div>
             <div>Pred Error: <strong>${netStats.predictionErrorMeters.toFixed(3)} m</strong> | Sim: ${netStats.simLatencyMs}ms / ${netStats.simLossPercent}%</div>
@@ -2297,6 +2313,8 @@ export class UIManager {
       } else {
         r.debugNetBody.innerHTML = '';
       }
+    } else {
+      this.debugUpdateAccum = 1;
     }
   }
 

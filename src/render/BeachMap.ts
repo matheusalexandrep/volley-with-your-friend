@@ -1182,7 +1182,8 @@ export const BeachMap: MapDefinition = {
       [17.5, 4.2, 6.9, -0.5, 0.2],
     ];
 
-    for (const [px, pz, h, lx, lz] of palmPlacements) {
+    for (let pi = 0; pi < palmPlacements.length; pi++) {
+      const [px, pz, h, lx, lz] = palmPlacements[pi];
       const palm = buildPalmTree(
         h,
         lx,
@@ -1195,6 +1196,10 @@ export const BeachMap: MapDefinition = {
       );
       palm.position.set(px, 0, pz);
       group.add(palm);
+      // Keep 4 framing palms on Low quality, hiding 4 outer palms (~60 fewer draw calls)
+      if (pi % 2 === 1) {
+        lowHiddenProps.push(palm);
+      }
       const crown = palm.getObjectByName('crown');
       if (crown) palmCrowns.push(crown);
     }
@@ -1307,12 +1312,12 @@ export const BeachMap: MapDefinition = {
         obj.visible = !isLowQuality;
       }
 
-      // Keep half the clouds and half the crowd visible on Low quality (still lively, half the draw calls!)
+      // On Low quality, keep 4 puffy clouds and 4 front/mid spectators (saves ~220+ WebGL draw calls!)
       for (let i = 0; i < clouds.length; i++) {
-        clouds[i].mesh.visible = !isLowQuality || i % 2 === 0;
+        clouds[i].mesh.visible = !isLowQuality || i % 3 === 0;
       }
       for (let i = 0; i < spectators.length; i++) {
-        spectators[i].mesh.visible = !isLowQuality || i % 2 === 0;
+        spectators[i].mesh.visible = !isLowQuality || i % 6 === 0;
       }
     };
 

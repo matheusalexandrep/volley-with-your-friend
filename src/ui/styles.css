@@ -2062,3 +2062,37 @@ body,
     max-width: 220px;
   }
 }
+
+/* --- Low-Quality Performance Mode: skip GPU-heavy backdrop-filter blur readbacks over WebGL --- */
+body.quality-low .hud-scoreboard,
+body.quality-low .hud-touch-pill,
+body.quality-low .hud-footer-hint,
+body.quality-low .hud-net-badge,
+body.quality-low .hud-top-actions button,
+body.quality-low .hud-slowmo-badge,
+body.quality-low .serve-panel,
+body.quality-low .set-panel,
+body.quality-low .spike-bar-panel,
+body.quality-low .debug-panel,
+body.quality-low .point-banner,
+body.quality-low .hud-training-bar,
+body.quality-low .hud-training-summary,
+body.quality-low .hud-training-guide-chip,
+body.quality-low .screen-overlay {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+body.quality-low .hud-scoreboard,
+body.quality-low .hud-touch-pill,
+body.quality-low .hud-footer-hint,
+body.quality-low .serve-panel,
+body.quality-low .set-panel,
+body.quality-low .debug-panel {
+  background: rgba(11, 24, 42, 0.92);
+}
+
+body.quality-low .slowmo-vignette {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
