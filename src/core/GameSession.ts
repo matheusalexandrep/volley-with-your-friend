@@ -1,21 +1,30 @@
+import { ClientInputQueue } from '../../server/ClientSession';
 import { BotController } from '../ai/BotController';
 import { GAME_CONFIG } from '../game/config';
 import type {
   MatchConfig,
   MatchState,
   PlayerInput,
+  PlayerSlotSeed,
   SimEvent,
   TeamId,
   Vec3,
 } from '../game/types';
-import type { ConnectionStatus, NetClient } from '../net/NetClient';
+import type { ConnectionStatus } from '../net/NetClient';
+import type { OnlineTransport, P2PMesh } from '../net/P2PMesh';
 import { LocalPredictor } from '../net/Prediction';
-import type { MatchSnapshot } from '../net/protocol';
+import {
+  extractMatchSnapshot,
+  type InputCommand,
+  type MatchSnapshot,
+  type RoomStatePayload,
+} from '../net/protocol';
 import { SnapshotBuffer } from '../net/SnapshotBuffer';
 import { MatchSim } from '../sim/MatchSim';
 
 export interface NetDebugStats {
   status: ConnectionStatus;
+  transportKind?: 'server' | 'p2p_host' | 'p2p_guest';
   rttMs: number;
   serverTick: number;
   localTick: number;
@@ -103,7 +112,7 @@ export class OnlineSession implements GameSession {
   public readonly mode = 'online' as const;
   public readonly localPlayerId: string;
 
-  private readonly netClient: NetClient;
+  private readonly transport: OnlineTransport;
   private readonly snapshotBuffer = new SnapshotBuffer();
   private readonly predictor: LocalPredictor;
 
@@ -114,12 +123,12 @@ export class OnlineSession implements GameSession {
   private lastKnownPhase: MatchState['phase'];
 
   constructor(
-    netClient: NetClient,
+    transport: OnlineTransport,
     yourPlayerId: string,
     initialState: MatchState,
     serverTick: number
   ) {
-    this.netClient = netClient;
+    this.transport = transport;
     this.localPlayerId = yourPlayerId;
     this.baseState = structuredClone(initialState);
     this.localTick = serverTick;
@@ -217,7 +226,7 @@ export class OnlineSession implements GameSession {
       freezeMovement,
     });
 
-    this.netClient.sendInputs(redundantBatch);
+    this.transport.sendInputs(redundantBatch);
 
     const out = this.queuedEvents;
     this.queuedEvents = [];
@@ -264,27 +273,255 @@ export class OnlineSession implements GameSession {
 
   public getNetDebugStats(): NetDebugStats {
     return {
-      status: this.netClient.getStatus(),
-      rttMs: this.netClient.rttMs,
+      status: this.transport.getStatus(),
+      transportKind: this.transport.transportKind,
+      rttMs: this.transport.rttMs,
       serverTick: this.serverTick,
       localTick: this.localTick,
-      snapshotsPerSec: this.netClient.getSnapshotsPerSec(),
-      avgPacketBytes: this.netClient.getAvgPacketBytes(),
+      snapshotsPerSec: this.transport.getSnapshotsPerSec(),
+      avgPacketBytes: this.transport.getAvgPacketBytes(),
       pendingInputs: this.predictor.getPendingCount(),
       predictionErrorMeters: this.predictor.lastErrorMeters,
       authGhostPos: this.predictor.lastAuthPos,
-      simLatencyMs: this.netClient.simSettings.latencyMs,
-      simLossPercent: this.netClient.simSettings.lossPercent,
+      simLatencyMs: this.transport.simSettings.latencyMs,
+      simLossPercent: this.transport.simSettings.lossPercent,
     };
   }
 
   public restartRally(): SimEvent[] {
-    // Disabled in online mode (authoritative server owns rally lifecycle)
+    // Disabled in online mode (authoritative server/host owns rally lifecycle)
     return [];
   }
 
   public dispose(): void {
     this.snapshotBuffer.reset();
     this.queuedEvents = [];
+  }
+}
+
+interface GuestBinding {
+  clientId: string;
+  playerId: string;
+  name: string;
+  queue: ClientInputQueue;
+  connected: boolean;
+}
+
+/**
+ * Direct WebRTC P2P Host Session (runs authoritative 60 Hz MatchSim locally at 0 ms for the host,
+ * exchanging inputs & 30 Hz UDP snapshots directly with friends Brazil <-> Brazil at ~15-50 ms!).
+ */
+export class P2PHostSession implements GameSession {
+  public readonly mode = 'online' as const;
+  public readonly localPlayerId: string;
+
+  private readonly mesh: P2PMesh;
+  private readonly sim: MatchSim;
+  private readonly bots = new BotController();
+  private readonly guests = new Map<string, GuestBinding>();
+  private readonly onMatchEnded?: (finalState: MatchState) => void;
+
+  private snapshotAccumSec = 0;
+  private readonly snapshotIntervalSec = 1 / 30; // Smooth 30 Hz direct P2P UDP snapshots
+  private matchEnded = false;
+
+  constructor(
+    mesh: P2PMesh,
+    room: RoomStatePayload,
+    hostClientId: string,
+    onMatchEnded?: (finalState: MatchState) => void
+  ) {
+    this.mesh = mesh;
+    this.onMatchEnded = onMatchEnded;
+
+    const slotSeeds: PlayerSlotSeed[] = [];
+    let hostPlayerId = 'A-0';
+
+    for (const slot of room.slots) {
+      const playerId = `${slot.team}-${slot.slotIndex}`;
+      if (!slot.isBot && slot.clientId === hostClientId) {
+        hostPlayerId = playerId;
+        slotSeeds.push({
+          team: slot.team,
+          slotIndex: slot.slotIndex,
+          name: slot.name,
+          controller: 'local',
+        });
+      } else if (!slot.isBot && slot.clientId && slot.connected) {
+        slotSeeds.push({
+          team: slot.team,
+          slotIndex: slot.slotIndex,
+          name: slot.name,
+          controller: 'remote',
+        });
+        this.guests.set(slot.clientId, {
+          clientId: slot.clientId,
+          playerId,
+          name: slot.name,
+          queue: new ClientInputQueue(),
+          connected: true,
+        });
+      } else {
+        slotSeeds.push({
+          team: slot.team,
+          slotIndex: slot.slotIndex,
+          name: slot.name === 'Vazio' ? `Bot ${slot.team}${slot.slotIndex + 1}` : slot.name,
+          controller: 'bot',
+        });
+      }
+    }
+
+    this.localPlayerId = hostPlayerId;
+
+    const matchCfg: MatchConfig = {
+      playerName: 'Online P2P',
+      teamFormat: room.config.teamFormat,
+      difficulty: room.config.difficulty,
+      pointsPerSet: room.config.pointsPerSet,
+      bestOf: room.config.bestOf,
+      switchSides: room.config.switchSides,
+      slots: slotSeeds,
+      teamNames: {
+        A: 'Time A (Praia)',
+        B: 'Time B (Sol)',
+      },
+    };
+
+    this.sim = new MatchSim(matchCfg);
+    this.sim.spikeSlowMoEnabled = true;
+
+    // Broadcast authoritative initial state to every P2P guest over the reliable channel
+    for (const guest of this.guests.values()) {
+      this.mesh.sendToPeer(
+        guest.clientId,
+        {
+          t: 'p2p_match_start',
+          yourPlayerId: guest.playerId,
+          initialState: this.sim.state,
+          serverTick: this.sim.state.tick,
+        },
+        'reliable'
+      );
+    }
+  }
+
+  public getLocalTeam(): TeamId {
+    return this.sim.getLocalPlayer(this.localPlayerId).team;
+  }
+
+  public setSpikeSlowMoEnabled(enabled: boolean): void {
+    this.sim.spikeSlowMoEnabled = enabled;
+  }
+
+  public onGuestInputs(clientId: string, inputs: InputCommand[]): void {
+    const g = this.guests.get(clientId);
+    if (!g || !g.connected) return;
+    g.queue.enqueueBatch(inputs);
+  }
+
+  public onGuestDisconnected(clientId: string): void {
+    const g = this.guests.get(clientId);
+    if (!g) return;
+    g.connected = false;
+    this.sim.setPlayerController(g.playerId, 'bot', `${g.name} (Bot)`);
+  }
+
+  public step(simDt: number, humanInput: PlayerInput, realDt = simDt): SimEvent[] {
+    if (this.matchEnded) return [];
+
+    const inputs = new Map<string, PlayerInput>();
+    inputs.set(this.localPlayerId, humanInput);
+
+    for (const g of this.guests.values()) {
+      if (g.connected) {
+        inputs.set(g.playerId, g.queue.consumeForTick());
+      }
+    }
+
+    const botInputs = this.bots.computeInputs(this.sim.state, simDt);
+    for (const [pid, inp] of botInputs) {
+      if (!inputs.has(pid)) {
+        inputs.set(pid, inp);
+      }
+    }
+
+    const events = this.sim.step(inputs, simDt, realDt);
+
+    if (events.length > 0 && this.guests.size > 0) {
+      this.mesh.broadcastToGuests(
+        {
+          t: 'p2p_events',
+          tick: this.sim.state.tick,
+          events,
+        },
+        'reliable'
+      );
+    }
+
+    this.snapshotAccumSec += realDt;
+    if (
+      this.guests.size > 0 &&
+      (this.snapshotAccumSec >= this.snapshotIntervalSec - 1e-6 || events.length > 0)
+    ) {
+      this.snapshotAccumSec = 0;
+      const snap = extractMatchSnapshot(this.sim.state);
+      for (const g of this.guests.values()) {
+        if (!g.connected) continue;
+        this.mesh.sendToPeer(
+          g.clientId,
+          {
+            t: 'p2p_snapshot',
+            tick: snap.tick,
+            lastProcessedSeq: g.queue.lastProcessedSeq,
+            state: snap,
+          },
+          'realtime'
+        );
+      }
+    }
+
+    if (this.sim.state.phase === 'match_over' && !this.matchEnded) {
+      this.matchEnded = true;
+      this.mesh.broadcastToGuests(
+        {
+          t: 'p2p_match_end',
+          finalState: this.sim.state,
+        },
+        'reliable'
+      );
+      this.onMatchEnded?.(this.sim.state);
+    }
+
+    return events;
+  }
+
+  public getRenderState(): MatchState {
+    return this.sim.state;
+  }
+
+  public getNetDebugStats(): NetDebugStats {
+    return {
+      status: 'connected',
+      transportKind: 'p2p_host',
+      rttMs: 0,
+      serverTick: this.sim.state.tick,
+      localTick: this.sim.state.tick,
+      snapshotsPerSec: 30,
+      avgPacketBytes: this.mesh.getAvgPacketBytes(),
+      pendingInputs: 0,
+      predictionErrorMeters: 0,
+      authGhostPos: null,
+      simLatencyMs: this.mesh.simSettings.latencyMs,
+      simLossPercent: this.mesh.simSettings.lossPercent,
+    };
+  }
+
+  public restartRally(): SimEvent[] {
+    return [];
+  }
+
+  public dispose(): void {
+    this.bots.reset();
+    this.guests.clear();
   }
 }

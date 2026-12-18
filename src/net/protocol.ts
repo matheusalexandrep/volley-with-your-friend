@@ -158,6 +158,25 @@ export interface ChatBroadcast {
   timestamp: number;
 }
 
+export const RtcSignalPayloadSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('offer'),
+    sdp: z.string().min(10).max(12000),
+  }),
+  z.object({
+    type: z.literal('answer'),
+    sdp: z.string().min(10).max(12000),
+  }),
+  z.object({
+    type: z.literal('candidate'),
+    candidate: z.string().max(1500),
+    sdpMid: z.string().nullable().optional(),
+    sdpMLineIndex: z.number().int().nullable().optional(),
+  }),
+]);
+
+export type RtcSignalPayload = z.infer<typeof RtcSignalPayloadSchema>;
+
 // --- Zod Validation Schemas (Client -> Server) ---
 
 export const MatchConfigOnlineSchema = z.object({
@@ -269,6 +288,12 @@ export const ClientMessageSchema = z.discriminatedUnion('t', [
     t: z.literal('pause_vote'),
     v: z.number().int(),
   }),
+  z.object({
+    t: z.literal('rtc_signal'),
+    v: z.number().int(),
+    toClientId: z.string().min(4).max(64),
+    signal: RtcSignalPayloadSchema,
+  }),
 ]);
 
 export type ClientMessage = z.infer<typeof ClientMessageSchema>;
@@ -299,7 +324,8 @@ export type ServerMessage =
   | { t: 'player_left'; v: number; playerId: string; name: string }
   | { t: 'player_reconnected'; v: number; playerId: string; name: string }
   | { t: 'match_end'; v: number; finalState: MatchState; rematchVotes: string[] }
-  | { t: 'chat'; v: number; message: ChatBroadcast };
+  | { t: 'chat'; v: number; message: ChatBroadcast }
+  | { t: 'rtc_signal'; v: number; fromClientId: string; signal: RtcSignalPayload };
 
 export type ValidationResult =
   | { ok: true; msg: ClientMessage }

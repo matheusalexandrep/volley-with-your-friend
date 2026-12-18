@@ -69,8 +69,8 @@ describe('Network Protocol & Codec', () => {
     }
   });
 
-  it('rejects payloads exceeding 4 KB', () => {
-    const huge = JSON.stringify({ t: 'chat', v: PROTOCOL_VERSION, text: 'a'.repeat(5000) });
+  it('rejects payloads exceeding maxMessageBytes (16 KB)', () => {
+    const huge = JSON.stringify({ t: 'chat', v: PROTOCOL_VERSION, text: 'a'.repeat(17000) });
     expect(decodeMessage(huge)).toBeNull();
   });
 
@@ -98,5 +98,35 @@ describe('Network Protocol & Codec', () => {
     expect(sanitizePlayerName('  <Script>\u0007SuperLongPlayerName12345  ').length).toBeLessThanOrEqual(16);
     expect(sanitizePlayerName('   ')).toBe('Jogador');
     expect(sanitizeChatText('  oi\n\tgalera  ')).toBe('oi galera');
+  });
+
+  it('validates list_rooms and WebRTC rtc_signal offers, answers, and ICE candidates', () => {
+    const listRes = validateClientMessage({ t: 'list_rooms', v: PROTOCOL_VERSION });
+    expect(listRes.ok).toBe(true);
+
+    const fakeSdp = 'v=0\r\no=- 123456 2 IN IP4 127.0.0.1\r\n' + 'a=line\r\n'.repeat(400);
+    const offerWire = encodeMessage({
+      t: 'rtc_signal',
+      v: PROTOCOL_VERSION,
+      toClientId: 'guest-client-99',
+      signal: { type: 'offer', sdp: fakeSdp },
+    });
+    const decodedOffer = decodeMessage(offerWire);
+    expect(decodedOffer).not.toBeNull();
+    const offerRes = validateClientMessage(decodedOffer!.data);
+    expect(offerRes.ok).toBe(true);
+
+    const candRes = validateClientMessage({
+      t: 'rtc_signal',
+      v: PROTOCOL_VERSION,
+      toClientId: 'host-client-1',
+      signal: {
+        type: 'candidate',
+        candidate: 'candidate:1 1 UDP 2122252543 192.168.0.10 54321 typ host',
+        sdpMid: '0',
+        sdpMLineIndex: 0,
+      },
+    });
+    expect(candRes.ok).toBe(true);
   });
 });

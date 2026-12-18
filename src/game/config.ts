@@ -275,8 +275,8 @@ export const GAME_CONFIG = {
     reconnectMaxMs: 8000,
     reconnectGraceMs: 60000,
     emptyRoomTtlMs: 60000,
-    /** Security & anti-spam limits */
-    maxMessageBytes: 4096,
+    /** Security & anti-spam limits (16 KB allows WebRTC SDP signaling offers/answers) */
+    maxMessageBytes: 16384,
     maxInputsPerSec: 120,
     maxChatPer10Sec: 5,
     maxChatLength: 120,

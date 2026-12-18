@@ -39,6 +39,7 @@ import {
 } from '../game/types';
 import { getDefaultTrainingConfig } from '../sim/TrainingSim';
 import type { ConnectionStatus, NetSimSettings } from '../net/NetClient';
+import type { P2PPeerState } from '../net/P2PMesh';
 import type {
   ChatBroadcast,
   MatchConfigOnline,
@@ -178,6 +179,8 @@ export class UIManager {
   private onlineError: string | null = null;
   private roomState: RoomStatePayload | null = null;
   private publicRooms: PublicRoomSummary[] = [];
+  private p2pPeerStates = new Map<string, P2PPeerState>();
+  private p2pRematchVotes: string[] = [];
   private createRoomDraft: MatchConfigOnline = { ...DEFAULT_ONLINE_ROOM_CFG };
   private chatMessages: ChatBroadcast[] = [];
   private isOnlineMatch = false;
@@ -357,6 +360,27 @@ export class UIManager {
     this.publicRooms = rooms;
     if (this.screen === 'online_menu') {
       this.renderOnlineMenu();
+    }
+  }
+
+  public setP2PPeerStates(states: Map<string, P2PPeerState>): void {
+    this.p2pPeerStates = new Map(states);
+    if (this.screen === 'lobby') {
+      this.renderLobby();
+    }
+  }
+
+  public setP2PRematchVotes(votes: string[]): void {
+    this.p2pRematchVotes = [...votes];
+    if (this.screen === 'end' && this.roomState) {
+      const btn = document.getElementById('btn-end-rematch');
+      if (btn) {
+        const connectedHumans = this.roomState.slots.filter((s) => !s.isBot && s.connected).length;
+        const voted = this.p2pRematchVotes.includes(this.clientId);
+        btn.textContent = voted
+          ? `Aguardando Revanche (${this.p2pRematchVotes.length}/${connectedHumans})`
+          : `Pedir Revanche (${this.p2pRematchVotes.length}/${connectedHumans})`;
+      }
     }
   }
 
@@ -829,6 +853,11 @@ export class UIManager {
     const slotsOk = room.config.fillWithBots || connectedHumans.length >= room.config.teamFormat * 2;
     const canStart = isHost && allReady && slotsOk;
 
+    const remoteHumans = connectedHumans.filter((s) => s.clientId !== this.clientId);
+    const allP2PReady =
+      isHost &&
+      remoteHumans.every((s) => s.clientId && this.p2pPeerStates.get(s.clientId) === 'connected');
+
     const renderTeamSlots = (team: TeamId) => {
       const teamSlots = room.slots.filter((s) => s.team === team);
       return teamSlots
@@ -837,6 +866,22 @@ export class UIManager {
           const isSlotHost = s.clientId === room.hostId;
           const isOpen = !s.clientId;
           const cls = isMe ? 'slot-card slot-me' : isOpen ? 'slot-card slot-open' : 'slot-card';
+          let p2pBadge = '';
+          if (s.clientId) {
+            if (isSlotHost) {
+              p2pBadge = `<span style="color:#63e6be;font-size:11px;font-weight:700;">⚡ Host</span>`;
+            } else {
+              const peerIdToCheck = isHost ? s.clientId : room.hostId;
+              const pState = this.p2pPeerStates.get(peerIdToCheck);
+              if (pState === 'connected') {
+                p2pBadge = `<span style="color:#63e6be;font-size:11px;font-weight:700;">⚡ P2P</span>`;
+              } else if (pState === 'connecting') {
+                p2pBadge = `<span style="color:#ffd43b;font-size:11px;">⏳ P2P…</span>`;
+              } else {
+                p2pBadge = `<span style="color:#b8c7d9;font-size:11px;">🌐 SRV</span>`;
+              }
+            }
+          }
           return `
             <div class="${cls}" ${isOpen ? `data-choose-team="${team}" data-choose-slot="${s.slotIndex}" title="Clique para ocupar esta posição"` : ''}>
               <div>
@@ -847,7 +892,7 @@ export class UIManager {
               <div class="slot-badges">
                 ${
                   s.clientId
-                    ? `<span style="color:#b8c7d9;">${s.rttMs}ms</span>
+                    ? `${p2pBadge}
                        <span class="${s.ready ? 'badge-ready' : 'badge-wait'}">${s.ready ? 'Pronto' : 'Aguardando'}</span>`
                     : `<span class="badge-bot">${room.config.fillWithBots ? 'Bot' : 'Livre • Entrar'}</span>`
                 }
@@ -958,7 +1003,7 @@ export class UIManager {
             ${
               isHost
                 ? `<button type="button" class="btn btn-primary" style="flex:1;${!canStart ? 'opacity:0.5;cursor:not-allowed;' : ''}" id="btn-lobby-start" ${!canStart ? 'disabled' : ''}>
-                     Iniciar Partida 🏐
+                     ${allP2PReady ? 'Iniciar Partida ⚡ P2P' : 'Iniciar Partida 🏐'}
                    </button>`
                 : ''
             }
@@ -1795,8 +1840,10 @@ export class UIManager {
     const connectedHumans = this.roomState
       ? this.roomState.slots.filter((s) => !s.isBot && s.connected).length
       : 1;
-    const votes = this.roomState?.rematchVotes.length ?? 0;
-    const alreadyVoted = this.roomState?.rematchVotes.includes(this.clientId) ?? false;
+    const activeRematchVotes =
+      this.p2pRematchVotes.length > 0 ? this.p2pRematchVotes : (this.roomState?.rematchVotes ?? []);
+    const votes = activeRematchVotes.length;
+    const alreadyVoted = activeRematchVotes.includes(this.clientId);
 
     const rematchLabel = this.isOnlineMatch
       ? alreadyVoted
@@ -1940,11 +1987,17 @@ export class UIManager {
     // Slow-mo badge
     r.slowMoBadge.style.display = !this.isOnlineMatch && slowMo ? 'inline-block' : 'none';
 
-    // Online ping & connection status
+    // Online ping & connection status (shows ⚡ HOST / ⚡ P2P for direct WebRTC vs 🌐 SRV fallback)
     if (netStats) {
       r.netBadge.style.display = 'inline-flex';
       const dotCls = netStats.status;
-      r.netBadge.innerHTML = `<span class="status-dot ${dotCls}"></span> ${netStats.rttMs} ms`;
+      const modeTag =
+        netStats.transportKind === 'p2p_host'
+          ? '⚡ HOST • '
+          : netStats.transportKind === 'p2p_guest'
+            ? '⚡ P2P • '
+            : '🌐 ';
+      r.netBadge.innerHTML = `<span class="status-dot ${dotCls}"></span> ${modeTag}${netStats.rttMs} ms`;
       r.reconnectBanner.style.display =
         netStats.status === 'reconnecting' || netStats.status === 'disconnected' ? 'block' : 'none';
     } else {

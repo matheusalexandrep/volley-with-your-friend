@@ -10,6 +10,7 @@ import {
   type MatchSnapshot,
   type PublicRoomSummary,
   type RoomStatePayload,
+  type RtcSignalPayload,
   type ServerMessage,
 } from './protocol';
 
@@ -33,6 +34,7 @@ export interface NetClientCallbacks {
   onPlayerLeft?: (playerId: string, name: string) => void;
   onPlayerReconnected?: (playerId: string, name: string) => void;
   onChat?: (message: ChatBroadcast) => void;
+  onRtcSignal?: (fromClientId: string, signal: RtcSignalPayload) => void;
 }
 
 export function resolveDefaultWsUrl(): string {
@@ -50,6 +52,7 @@ export function resolveDefaultWsUrl(): string {
 }
 
 export class NetClient {
+  public readonly transportKind = 'server' as const;
   private ws: WebSocket | null = null;
   private readonly url: string;
   private clientId: string;
@@ -255,6 +258,10 @@ export class NetClient {
     this.sendRaw({ t: 'request_rematch', v: PROTOCOL_VERSION });
   }
 
+  public sendRtcSignal(toClientId: string, signal: RtcSignalPayload): void {
+    this.sendRaw({ t: 'rtc_signal', v: PROTOCOL_VERSION, toClientId, signal });
+  }
+
   public sendInputs(inputs: InputCommand[]): void {
     if (inputs.length === 0) return;
 
@@ -327,6 +334,9 @@ export class NetClient {
         break;
       case 'chat':
         this.callbacks.onChat?.(msg.message);
+        break;
+      case 'rtc_signal':
+        this.callbacks.onRtcSignal?.(msg.fromClientId, msg.signal);
         break;
     }
   }

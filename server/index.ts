@@ -367,6 +367,21 @@ export async function createGameServer(options?: {
         // Optional acknowledgement; online authoritative matches stay live
         break;
       }
+      case 'rtc_signal': {
+        // Relay WebRTC SDP/ICE strictly between members of the same room
+        const room = session.roomCode ? roomManager.getRoom(session.roomCode) : undefined;
+        if (!room || !room.hasClient(msg.toClientId)) return;
+        const target = activeClientIdToSession.get(msg.toClientId);
+        if (target && target.authenticated) {
+          target.send({
+            t: 'rtc_signal',
+            v: PROTOCOL_VERSION,
+            fromClientId: session.clientId,
+            signal: msg.signal,
+          });
+        }
+        break;
+      }
     }
   };
 

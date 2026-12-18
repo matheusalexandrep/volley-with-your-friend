@@ -5,6 +5,7 @@ import { GameLoop } from './core/GameLoop';
 import {
   OfflineSession,
   OnlineSession,
+  P2PHostSession,
   type GameSession,
   type NetDebugStats,
 } from './core/GameSession';
@@ -28,7 +29,9 @@ import type {
 } from './game/types';
 import { HumanInput } from './input/HumanInput';
 import { NetClient } from './net/NetClient';
+import { P2PMesh } from './net/P2PMesh';
 import { syncProfileToCloud } from './net/ProfileSync';
+import type { RoomStatePayload } from './net/protocol';
 import { SceneRenderer } from './render/SceneRenderer';
 import { UIManager } from './ui/UIManager';
 
@@ -56,9 +59,15 @@ class VolleyApp {
   private readonly ui: UIManager;
   private readonly loop: GameLoop;
   private readonly netClient: NetClient;
+  private readonly p2pMesh: P2PMesh;
+  private readonly clientId: string;
 
   private session: GameSession | null = null;
   private onlineSession: OnlineSession | null = null;
+  private p2pHostSession: P2PHostSession | null = null;
+  private isP2PActive = false;
+  private currentRoomState: RoomStatePayload | null = null;
+  private p2pRematchVotes = new Set<string>();
   private trainingSession: TrainingSession | null = null;
   private lastOfflineConfig: MatchConfig | null = null;
   private settings: UserSettings;
@@ -73,6 +82,7 @@ class VolleyApp {
     this.appearance = loadAppearance();
     const savedName = loadPlayerName();
     const clientId = loadOrCreateClientId();
+    this.clientId = clientId;
 
     this.renderer = new SceneRenderer(canvasContainer);
     this.renderer.applyQuality(this.settings.quality);
@@ -105,8 +115,11 @@ class VolleyApp {
         this.ui.setOnlineError(message);
       },
       onRoomState: (room) => {
+        this.currentRoomState = room;
         this.ui.setRoomState(room);
-        if (room.phase === 'lobby' && this.ui.getScreen() !== 'lobby') {
+        this.p2pMesh.syncWithRoom(room);
+        // Do not tear down an active P2P match when lobby room_state updates arrive
+        if (room.phase === 'lobby' && !this.isP2PActive && this.ui.getScreen() !== 'lobby') {
           this.cleanupSession();
           this.ui.setScreen('lobby');
         }
@@ -114,19 +127,28 @@ class VolleyApp {
       onRoomsList: (rooms) => {
         this.ui.setPublicRooms(rooms);
       },
+      onRtcSignal: (fromClientId, signal) => {
+        void this.p2pMesh.handleSignal(fromClientId, signal);
+      },
       onMatchStart: (yourPlayerId, initialState, serverTick) => {
-        this.startOnlineMatch(yourPlayerId, initialState, serverTick);
+        this.startOnlineMatch(yourPlayerId, initialState, serverTick, false);
       },
       onSnapshot: (tick, lastProcessedSeq, state, receivedAtMs) => {
-        this.onlineSession?.onSnapshot(tick, lastProcessedSeq, state, receivedAtMs);
+        if (!this.isP2PActive) {
+          this.onlineSession?.onSnapshot(tick, lastProcessedSeq, state, receivedAtMs);
+        }
       },
       onEvents: (tick, events) => {
-        this.onlineSession?.onEvents(tick, events);
+        if (!this.isP2PActive) {
+          this.onlineSession?.onEvents(tick, events);
+        }
       },
       onMatchEnd: (finalState) => {
-        this.onlineSession?.onMatchEnd(finalState);
-        this.humanInput.setEnabled(false);
-        this.ui.setScreen('end', finalState);
+        if (!this.isP2PActive) {
+          this.onlineSession?.onMatchEnd(finalState);
+          this.humanInput.setEnabled(false);
+          this.ui.setScreen('end', finalState);
+        }
       },
       onPlayerLeft: (_playerId, name) => {
         this.ui.showNetNotice(`🤖 ${name} saiu — Bot assumiu o lugar`);
@@ -136,6 +158,63 @@ class VolleyApp {
       },
       onChat: (msg) => {
         this.ui.addChatMessage(msg);
+      },
+    });
+
+    this.p2pMesh = new P2PMesh(clientId, {
+      sendSignal: (toClientId, signal) => {
+        this.netClient.sendRtcSignal(toClientId, signal);
+      },
+      onPeerStatesChanged: (states) => {
+        this.ui.setP2PPeerStates(states);
+      },
+      onGuestInputs: (fromClientId, inputs) => {
+        this.p2pHostSession?.onGuestInputs(fromClientId, inputs);
+      },
+      onGuestDisconnected: (guestClientId) => {
+        this.p2pHostSession?.onGuestDisconnected(guestClientId);
+        this.ui.showNetNotice('🤖 Jogador desconectou do P2P — Bot assumiu o lugar');
+      },
+      onGuestRematchVote: (fromClientId) => {
+        this.handleP2PRematchVote(fromClientId);
+      },
+      onHostMatchStart: (yourPlayerId, initialState, serverTick) => {
+        this.startOnlineMatch(yourPlayerId, initialState, serverTick, true);
+      },
+      onHostSnapshot: (tick, lastProcessedSeq, state, receivedAtMs) => {
+        if (this.isP2PActive) {
+          this.onlineSession?.onSnapshot(tick, lastProcessedSeq, state, receivedAtMs);
+        }
+      },
+      onHostEvents: (tick, events) => {
+        if (this.isP2PActive) {
+          this.onlineSession?.onEvents(tick, events);
+        }
+      },
+      onHostMatchEnd: (finalState) => {
+        if (this.isP2PActive) {
+          this.p2pRematchVotes.clear();
+          this.ui.setP2PRematchVotes([]);
+          this.onlineSession?.onMatchEnd(finalState);
+          this.humanInput.setEnabled(false);
+          this.ui.setScreen('end', finalState);
+        }
+      },
+      onHostRematchStatus: (votes) => {
+        this.ui.setP2PRematchVotes(votes);
+      },
+      onHostReturnLobby: () => {
+        if (this.isP2PActive) {
+          this.cleanupSession();
+          this.ui.setScreen(this.currentRoomState ? 'lobby' : 'online_menu');
+        }
+      },
+      onHostDisconnected: () => {
+        if (this.isP2PActive) {
+          this.cleanupSession();
+          this.ui.setOnlineError('O host encerrou a conexão P2P.');
+          this.ui.setScreen(this.currentRoomState ? 'lobby' : 'online_menu');
+        }
       },
     });
 
@@ -170,6 +249,7 @@ class VolleyApp {
       },
       onSetNetSim: (sim) => {
         this.netClient.setNetSim(sim);
+        this.p2pMesh.setNetSim(sim);
       },
       onUiClick: () => {
         this.sound.unlock();
@@ -181,6 +261,8 @@ class VolleyApp {
         this.ui.setScreen('online_menu');
       },
       onLeaveOnlineMenu: () => {
+        this.p2pMesh.reset();
+        this.currentRoomState = null;
         this.netClient.disconnect();
         this.ui.setRoomState(null);
         this.ui.setScreen('menu');
@@ -190,6 +272,11 @@ class VolleyApp {
       onQuickMatch: () => this.netClient.quickMatch(),
       onRefreshRooms: () => this.netClient.listRooms(),
       onLeaveRoom: () => {
+        if (this.p2pHostSession) {
+          this.p2pMesh.broadcastToGuests({ t: 'p2p_return_lobby' }, 'reliable');
+        }
+        this.p2pMesh.reset();
+        this.currentRoomState = null;
         this.netClient.leaveRoom();
         this.cleanupSession();
         this.ui.setRoomState(null);
@@ -198,9 +285,26 @@ class VolleyApp {
       onChooseSlot: (team, slotIndex) => this.netClient.chooseSlot(team, slotIndex),
       onSetReady: (ready) => this.netClient.setReady(ready),
       onUpdateRoomConfig: (cfg) => this.netClient.updateRoomConfig(cfg),
-      onStartOnlineMatch: () => this.netClient.startMatch(),
+      onStartOnlineMatch: () => {
+        if (this.currentRoomState && this.p2pMesh.canStartP2PMatch(this.currentRoomState)) {
+          this.startP2PHostMatch(this.currentRoomState);
+        } else {
+          // Automatic fallback to Cloudflare authoritative server if strict NAT blocked WebRTC
+          this.netClient.startMatch();
+        }
+      },
       onSendChat: (text) => this.netClient.sendChat(text),
-      onRequestRematch: () => this.netClient.requestRematch(),
+      onRequestRematch: () => {
+        if (this.isP2PActive) {
+          if (this.currentRoomState && this.currentRoomState.hostId === this.clientId) {
+            this.handleP2PRematchVote(this.clientId);
+          } else {
+            this.p2pMesh.sendToHost({ t: 'p2p_rematch_vote' }, 'reliable');
+          }
+        } else {
+          this.netClient.requestRematch();
+        }
+      },
       // Training Mode callbacks (instant in-place resets without reloading 3D scene!)
       onStartTraining: (activity) => this.startTrainingMode(activity),
       onTrainingSetActivity: (activity) => {
@@ -292,6 +396,10 @@ class VolleyApp {
     this.session?.dispose();
     this.session = null;
     this.onlineSession = null;
+    this.p2pHostSession = null;
+    this.isP2PActive = false;
+    this.p2pRematchVotes.clear();
+    this.ui.setP2PRematchVotes([]);
     this.trainingSession = null;
     this.loop.setPaused(false);
     this.loop.setSlowMo(false);
@@ -358,20 +466,71 @@ class VolleyApp {
     this.sound.handleEvents([{ type: 'whistle' }], offline.getLocalTeam());
   }
 
+  private startP2PHostMatch(room: RoomStatePayload): void {
+    this.sound.unlock();
+    this.cleanupSession();
+    this.isP2PActive = true;
+    const hostSession = new P2PHostSession(this.p2pMesh, room, this.clientId, (finalState) => {
+      this.p2pRematchVotes.clear();
+      this.ui.setP2PRematchVotes([]);
+      this.humanInput.setEnabled(false);
+      this.ui.setScreen('end', finalState);
+    });
+    hostSession.setSpikeSlowMoEnabled(this.settings.spikeSlowMo);
+    this.session = hostSession;
+    this.p2pHostSession = hostSession;
+    this.ui.setMatchContext(true, hostSession.localPlayerId, false);
+    this.humanInput.setEnabled(true);
+    const initialState = hostSession.getRenderState();
+    this.renderer.snapCameraToPlayer(initialState, hostSession.localPlayerId);
+    this.ui.setScreen('playing', initialState);
+    this.ui.showNetNotice('⚡ Partida P2P Direta iniciada (Host 0 ms)');
+    this.sound.handleEvents([{ type: 'whistle' }], hostSession.getLocalTeam());
+  }
+
+  private handleP2PRematchVote(voterClientId: string): void {
+    const room = this.currentRoomState;
+    if (!room || room.hostId !== this.clientId) return;
+    this.p2pRematchVotes.add(voterClientId);
+    const votes = Array.from(this.p2pRematchVotes);
+    this.ui.setP2PRematchVotes(votes);
+    this.p2pMesh.broadcastToGuests({ t: 'p2p_rematch_status', votes }, 'reliable');
+
+    const connectedHumans = room.slots
+      .filter(
+        (s) =>
+          !s.isBot &&
+          s.clientId &&
+          s.connected &&
+          (s.clientId === this.clientId || this.p2pMesh.isPeerConnected(s.clientId))
+      )
+      .map((s) => s.clientId!);
+
+    if (connectedHumans.length > 0 && connectedHumans.every((id) => this.p2pRematchVotes.has(id))) {
+      this.startP2PHostMatch(room);
+    }
+  }
+
   private startOnlineMatch(
     yourPlayerId: string,
     initialState: MatchState,
-    serverTick: number
+    serverTick: number,
+    useP2P = false
   ): void {
     this.sound.unlock();
     this.cleanupSession();
-    const online = new OnlineSession(this.netClient, yourPlayerId, initialState, serverTick);
+    this.isP2PActive = useP2P;
+    const transport = useP2P ? this.p2pMesh : this.netClient;
+    const online = new OnlineSession(transport, yourPlayerId, initialState, serverTick);
     this.session = online;
     this.onlineSession = online;
     this.ui.setMatchContext(true, yourPlayerId, false);
     this.humanInput.setEnabled(true);
     this.renderer.snapCameraToPlayer(initialState, yourPlayerId);
     this.ui.setScreen('playing', initialState);
+    if (useP2P) {
+      this.ui.showNetNotice('⚡ Conectado direto ao Host via WebRTC P2P');
+    }
     this.sound.handleEvents([{ type: 'whistle' }], online.getLocalTeam());
   }
 

@@ -324,6 +324,21 @@ export class VolleyHubDO implements DurableObject {
       case 'pause_vote': {
         break;
       }
+      case 'rtc_signal': {
+        // Relay WebRTC SDP/ICE strictly between members of the same room
+        const room = session.roomCode ? this.roomManager.getRoom(session.roomCode) : undefined;
+        if (!room || !room.hasClient(msg.toClientId)) return;
+        const target = this.activeClientIdToSession.get(msg.toClientId);
+        if (target && target.authenticated) {
+          target.send({
+            t: 'rtc_signal',
+            v: PROTOCOL_VERSION,
+            fromClientId: session.clientId,
+            signal: msg.signal,
+          });
+        }
+        break;
+      }
     }
   }
 }
