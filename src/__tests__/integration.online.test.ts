@@ -96,7 +96,7 @@ describe('Online Multiplayer WebSocket Integration', () => {
   });
 
   it('connects 2 headless ws clients, plays a full rally, and delivers identical point events', async () => {
-    server = await createGameServer({ port: 0, host: '127.0.0.1' });
+    server = await createGameServer({ port: 0, host: '127.0.0.1', disableDb: true });
     const wsUrl = `ws://127.0.0.1:${server.port}/ws`;
 
     // Verify /health endpoint
@@ -150,10 +150,20 @@ describe('Online Multiplayer WebSocket Integration', () => {
     expect(startA.yourPlayerId).toBe('A-0');
     expect(startB.yourPlayerId).toBe('B-0');
 
-    // 4. Alice charges and releases an underhand serve while Bob stands still -> ACE!
+    // 4. Alice charges and releases an underhand serve right in the server's sweet spot -> guaranteed ACE!
     let seq = 0;
+    let released = false;
+    let postReleaseTicks = 0;
     const chargeInterval = setInterval(() => {
-      const charging = seq < 35;
+      // Read the latest authoritative serveCharge from server snapshots so CI timer jitter never misses the sweet spot
+      for (let i = alice.messages.length - 1; i >= 0; i--) {
+        const m = alice.messages[i];
+        if (m.t === 'snapshot') {
+          if (m.state.serveCharge >= 0.72) released = true;
+          break;
+        }
+      }
+      const charging = !released && seq < 90;
       alice.send({
         t: 'input',
         v: PROTOCOL_VERSION,
@@ -164,14 +174,15 @@ describe('Online Multiplayer WebSocket Integration', () => {
             input: {
               ...createEmptyInput(),
               primaryHeld: charging,
-              aimX: 0.75, // aim away from Bob at center
-              aimDepth: 0.55,
+              aimX: 0.52, // safely inside right half of opponent court, away from Bob at center
+              aimDepth: 0.0, // safely mid-court depth, well away from net & baseline
             },
           },
         ],
       });
       seq++;
-      if (seq > 42) clearInterval(chargeInterval);
+      if (released) postReleaseTicks++;
+      if (postReleaseTicks >= 4 || seq > 100) clearInterval(chargeInterval);
     }, 16);
 
     try {
