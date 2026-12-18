@@ -11,6 +11,7 @@ import {
   PROTOCOL_VERSION,
   sanitizeChatText,
   type MatchConfigOnline,
+  type PublicRoomSummary,
   type RoomPhase,
   type RoomSlotInfo,
   type RoomStatePayload,
@@ -90,6 +91,26 @@ export class Room {
   public isOpenForQuickMatch(): boolean {
     if (!this.config.isPublic || this.phase !== 'lobby') return false;
     return this.findFirstFreeSlot() !== null;
+  }
+
+  public getPublicSummary(): PublicRoomSummary {
+    const host = this.members.get(this.hostId);
+    let connectedHumans = 0;
+    for (const m of this.members.values()) {
+      if (m.connected) connectedHumans++;
+    }
+    return {
+      code: this.code,
+      hostName: host?.name ?? 'Host',
+      teamFormat: this.config.teamFormat,
+      pointsPerSet: this.config.pointsPerSet,
+      bestOf: this.config.bestOf,
+      difficulty: this.config.difficulty,
+      fillWithBots: this.config.fillWithBots,
+      humanCount: connectedHumans,
+      maxPlayers: this.config.teamFormat * 2,
+      phase: this.phase,
+    };
   }
 
   public getPlayerId(team: TeamId, slotIndex: number): string {

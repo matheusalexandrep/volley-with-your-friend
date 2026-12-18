@@ -96,6 +96,23 @@ export async function createGameServer(options?: {
   const sessions = new Set<ClientSession>();
   const activeClientIdToSession = new Map<string, ClientSession>();
 
+  const sendRoomsListTo = (target: ClientSession): void => {
+    target.send({
+      t: 'rooms_list',
+      v: PROTOCOL_VERSION,
+      rooms: roomManager.listPublicRooms(),
+    });
+  };
+
+  const broadcastPublicRooms = (): void => {
+    const rooms = roomManager.listPublicRooms();
+    for (const s of sessions) {
+      if (s.authenticated && !s.roomCode) {
+        s.send({ t: 'rooms_list', v: PROTOCOL_VERSION, rooms });
+      }
+    }
+  };
+
   const httpServer = http.createServer((req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, OPTIONS');
@@ -243,7 +260,10 @@ export async function createGameServer(options?: {
       }
 
       // Automatically restore session to room if reconnecting within grace window
-      roomManager.tryReconnect(session);
+      const restored = roomManager.tryReconnect(session);
+      if (!restored) {
+        sendRoomsListTo(session);
+      }
       return;
     }
 
@@ -253,21 +273,30 @@ export async function createGameServer(options?: {
     }
 
     switch (msg.t) {
+      case 'list_rooms': {
+        sendRoomsListTo(session);
+        break;
+      }
       case 'create_room': {
         roomManager.createRoom(session, msg.config);
+        broadcastPublicRooms();
         break;
       }
       case 'join_room': {
         const res = roomManager.joinRoom(session, msg.code);
         if (!res.ok) session.sendError(res.code, res.message);
+        else broadcastPublicRooms();
         break;
       }
       case 'leave_room': {
         roomManager.leaveCurrentRoom(session, true);
+        sendRoomsListTo(session);
+        broadcastPublicRooms();
         break;
       }
       case 'quick_match': {
         roomManager.quickMatch(session);
+        broadcastPublicRooms();
         break;
       }
       case 'choose_slot': {
@@ -298,6 +327,7 @@ export async function createGameServer(options?: {
         }
         const res = room.updateConfig(session.clientId, msg.config);
         if (!res.ok) session.sendError(res.code, res.message);
+        else broadcastPublicRooms();
         break;
       }
       case 'start_match': {
@@ -308,6 +338,7 @@ export async function createGameServer(options?: {
         }
         const res = room.startMatch(session.clientId);
         if (!res.ok) session.sendError(res.code, res.message);
+        else broadcastPublicRooms();
         break;
       }
       case 'input': {
@@ -387,6 +418,7 @@ export async function createGameServer(options?: {
       if (session.clientId && activeClientIdToSession.get(session.clientId) === session) {
         activeClientIdToSession.delete(session.clientId);
         roomManager.leaveCurrentRoom(session, false);
+        broadcastPublicRooms();
       }
     });
 

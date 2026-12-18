@@ -39,7 +39,12 @@ import {
 } from '../game/types';
 import { getDefaultTrainingConfig } from '../sim/TrainingSim';
 import type { ConnectionStatus, NetSimSettings } from '../net/NetClient';
-import type { ChatBroadcast, MatchConfigOnline, RoomStatePayload } from '../net/protocol';
+import type {
+  ChatBroadcast,
+  MatchConfigOnline,
+  PublicRoomSummary,
+  RoomStatePayload,
+} from '../net/protocol';
 
 export type AppScreen =
   | 'welcome'
@@ -76,6 +81,7 @@ export interface UIActions {
   onCreateRoom(config: MatchConfigOnline): void;
   onJoinRoom(code: string): void;
   onQuickMatch(): void;
+  onRefreshRooms(): void;
   onLeaveRoom(): void;
   onChooseSlot(team: TeamId, slotIndex: number): void;
   onSetReady(ready: boolean): void;
@@ -171,6 +177,8 @@ export class UIManager {
   private connectionStatus: ConnectionStatus = 'disconnected';
   private onlineError: string | null = null;
   private roomState: RoomStatePayload | null = null;
+  private publicRooms: PublicRoomSummary[] = [];
+  private createRoomDraft: MatchConfigOnline = { ...DEFAULT_ONLINE_ROOM_CFG };
   private chatMessages: ChatBroadcast[] = [];
   private isOnlineMatch = false;
   private isTrainingMode = false;
@@ -342,6 +350,13 @@ export class UIManager {
       this.renderOnlineMenu();
     } else if (this.screen === 'lobby') {
       this.renderLobby();
+    }
+  }
+
+  public setPublicRooms(rooms: PublicRoomSummary[]): void {
+    this.publicRooms = rooms;
+    if (this.screen === 'online_menu') {
+      this.renderOnlineMenu();
     }
   }
 
@@ -556,14 +571,57 @@ export class UIManager {
       disconnected: 'Desconectado',
     };
     const isConnected = this.connectionStatus === 'connected';
+    const disabledAttr = !isConnected ? 'disabled style="opacity:0.55;cursor:not-allowed;"' : '';
+    const cfg = this.createRoomDraft;
+    const diffLabel: Record<BotDifficulty, string> = {
+      easy: 'Fácil',
+      medium: 'Médio',
+      hard: 'Difícil',
+    };
+
+    const roomsHtml = !isConnected
+      ? `<div class="online-rooms-empty">Aguardando conexão com o servidor online…</div>`
+      : this.publicRooms.length === 0
+        ? `<div class="online-rooms-empty">Nenhuma sala pública aberta agora. Crie uma nova sala ao lado ou clique em Partida Rápida!</div>`
+        : this.publicRooms
+            .map((r) => {
+              const inLobby = r.phase === 'lobby';
+              const isFull = r.humanCount >= r.maxPlayers;
+              const canJoin = inLobby && !isFull;
+              return `
+                <div class="online-room-row">
+                  <div class="online-room-info">
+                    <div class="online-room-title">
+                      <span class="online-room-code">${this.escapeHtml(r.code)}</span>
+                      <strong>Sala de ${this.escapeHtml(r.hostName)}</strong>
+                    </div>
+                    <div class="online-room-meta">
+                      <span>${r.teamFormat}v${r.teamFormat}</span>
+                      <span>• ${r.pointsPerSet} pts / Md${r.bestOf}</span>
+                      <span>• ${r.humanCount}/${r.maxPlayers} jogadores</span>
+                      <span>• ${r.fillWithBots ? `🤖 Bots (${diffLabel[r.difficulty]})` : 'Sem Bots'}</span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    class="btn ${canJoin ? 'btn-teal' : 'btn-secondary'} online-room-join-btn"
+                    data-join-public="${this.escapeHtml(r.code)}"
+                    ${!canJoin ? 'disabled style="opacity:0.5;cursor:not-allowed;"' : ''}
+                  >
+                    ${!inLobby ? 'Em jogo' : isFull ? 'Lotada' : 'Entrar'}
+                  </button>
+                </div>
+              `;
+            })
+            .join('');
 
     this.root.innerHTML = `
       <div class="screen-overlay">
-        <div class="card card-wide">
+        <div class="card card-lobby online-hub-card">
           <div class="lobby-header">
             <div>
               <div class="brand-badge">🌐 Multiplayer Online</div>
-              <h2 class="title-lg">Jogar Online</h2>
+              <h2 class="title-lg" style="margin-bottom:0;">Jogar Online</h2>
             </div>
             <span class="status-pill">
               <span class="status-dot ${this.connectionStatus}"></span>
@@ -573,38 +631,154 @@ export class UIManager {
 
           ${this.onlineError ? `<div class="error-banner">${this.escapeHtml(this.onlineError)}</div>` : ''}
 
-          <div class="btn-stack" style="margin-bottom:20px;">
-            <button class="btn btn-primary" id="btn-quick-match" ${!isConnected ? 'disabled style="opacity:0.55;cursor:not-allowed;"' : ''}>
-              ⚡ Partida Rápida
-            </button>
-            <button class="btn btn-teal" id="btn-create-room" ${!isConnected ? 'disabled style="opacity:0.55;cursor:not-allowed;"' : ''}>
-              ➕ Criar Nova Sala
-            </button>
+          <div class="online-hub-grid">
+            <div class="online-panel-box">
+              <div class="online-panel-head">
+                <div class="online-panel-title">📋 Salas Abertas (${this.publicRooms.length})</div>
+                <button type="button" class="btn btn-ghost" style="padding:4px 10px;font-size:12px;" id="btn-refresh-rooms" ${disabledAttr}>
+                  🔄 Atualizar
+                </button>
+              </div>
+              <div class="online-rooms-list">${roomsHtml}</div>
+
+              <div class="field-group" style="margin-top:12px;margin-bottom:0;">
+                <label class="field-label" for="room-code-input">Entrar com código (sala privada ou pública)</label>
+                <form id="join-code-form" class="code-input-row">
+                  <input
+                    id="room-code-input"
+                    class="text-input code-input"
+                    type="text"
+                    maxlength="5"
+                    placeholder="K7Q2M"
+                    autocomplete="off"
+                  />
+                  <button type="submit" class="btn btn-secondary" style="width:auto;min-width:105px;" ${disabledAttr}>
+                    Entrar
+                  </button>
+                </form>
+              </div>
+            </div>
+
+            <div class="online-panel-box">
+              <div class="online-panel-head">
+                <div class="online-panel-title">➕ Criar Nova Sala</div>
+              </div>
+
+              <div class="field-group" style="margin-bottom:10px;">
+                <div class="field-label">Formato</div>
+                <div class="pill-group">
+                  ${([1, 2, 3, 4] as TeamFormat[])
+                    .map(
+                      (f) =>
+                        `<button type="button" class="pill-btn ${cfg.teamFormat === f ? 'active' : ''}" style="min-width:44px;padding:6px 4px;font-size:12px;" data-ccfg-format="${f}">${f}v${f}</button>`
+                    )
+                    .join('')}
+                </div>
+              </div>
+
+              <div class="field-group" style="margin-bottom:10px;">
+                <div class="field-label">Pontos / Sets</div>
+                <div class="pill-group">
+                  <button type="button" class="pill-btn ${cfg.pointsPerSet === 15 ? 'active' : ''}" style="min-width:44px;padding:6px 4px;font-size:12px;" data-ccfg-pts="15">15</button>
+                  <button type="button" class="pill-btn ${cfg.pointsPerSet === 25 ? 'active' : ''}" style="min-width:44px;padding:6px 4px;font-size:12px;" data-ccfg-pts="25">25</button>
+                  <button type="button" class="pill-btn ${cfg.bestOf === 1 ? 'active' : ''}" style="min-width:44px;padding:6px 4px;font-size:12px;" data-ccfg-sets="1">Md1</button>
+                  <button type="button" class="pill-btn ${cfg.bestOf === 3 ? 'active' : ''}" style="min-width:44px;padding:6px 4px;font-size:12px;" data-ccfg-sets="3">Md3</button>
+                </div>
+              </div>
+
+              <div class="field-group" style="margin-bottom:10px;">
+                <div class="field-label">Dificuldade dos Bots</div>
+                <div class="pill-group">
+                  <button type="button" class="pill-btn ${cfg.difficulty === 'easy' ? 'active' : ''}" style="min-width:52px;padding:6px 4px;font-size:12px;" data-ccfg-diff="easy">Fácil</button>
+                  <button type="button" class="pill-btn ${cfg.difficulty === 'medium' ? 'active' : ''}" style="min-width:52px;padding:6px 4px;font-size:12px;" data-ccfg-diff="medium">Médio</button>
+                  <button type="button" class="pill-btn ${cfg.difficulty === 'hard' ? 'active' : ''}" style="min-width:52px;padding:6px 4px;font-size:12px;" data-ccfg-diff="hard">Difícil</button>
+                </div>
+              </div>
+
+              <div class="field-group" style="margin-bottom:14px;">
+                <div class="field-label">Opções do Lobby</div>
+                <div class="pill-group">
+                  <button type="button" class="pill-btn ${cfg.fillWithBots ? 'active' : ''}" style="padding:6px 8px;font-size:12px;" id="btn-ccfg-bots">
+                    ${cfg.fillWithBots ? '🤖 +Bots' : 'Sem Bots'}
+                  </button>
+                  <button type="button" class="pill-btn ${cfg.isPublic ? 'active' : ''}" style="padding:6px 8px;font-size:12px;" id="btn-ccfg-public">
+                    ${cfg.isPublic ? '🌐 Pública' : '🔒 Privada'}
+                  </button>
+                </div>
+              </div>
+
+              <div class="btn-stack">
+                <button class="btn btn-teal" id="btn-create-room" ${disabledAttr}>
+                  ➕ Criar Sala (${cfg.teamFormat}v${cfg.teamFormat} • ${cfg.isPublic ? 'Pública' : 'Privada'})
+                </button>
+                <button class="btn btn-primary" id="btn-quick-match" ${disabledAttr}>
+                  ⚡ Partida Rápida
+                </button>
+              </div>
+            </div>
           </div>
 
-          <div class="field-group">
-            <label class="field-label" for="room-code-input">Entrar com código da sala (5 letras/números)</label>
-            <form id="join-code-form" class="code-input-row">
-              <input
-                id="room-code-input"
-                class="text-input code-input"
-                type="text"
-                maxlength="5"
-                placeholder="K7Q2M"
-                autocomplete="off"
-              />
-              <button type="submit" class="btn btn-secondary" style="width:auto;min-width:130px;" ${!isConnected ? 'disabled style="opacity:0.55;cursor:not-allowed;"' : ''}>
-                Entrar
-              </button>
-            </form>
-          </div>
-
-          <div class="btn-row">
+          <div class="btn-row" style="margin-top:14px;">
             <button type="button" class="btn btn-ghost" id="btn-online-back">← Voltar ao Menu</button>
           </div>
         </div>
       </div>
     `;
+
+    document.getElementById('btn-refresh-rooms')?.addEventListener('click', () => {
+      if (!isConnected) return;
+      this.actions.onUiClick();
+      this.actions.onRefreshRooms();
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-join-public]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!isConnected || btn.disabled) return;
+        const code = btn.dataset.joinPublic!;
+        this.actions.onUiClick();
+        this.onlineError = null;
+        this.actions.onJoinRoom(code);
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-ccfg-format]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.actions.onUiClick();
+        this.createRoomDraft.teamFormat = Number(btn.dataset.ccfgFormat) as TeamFormat;
+        this.renderOnlineMenu();
+      });
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-ccfg-pts]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.actions.onUiClick();
+        this.createRoomDraft.pointsPerSet = Number(btn.dataset.ccfgPts) as PointsPerSet;
+        this.renderOnlineMenu();
+      });
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-ccfg-sets]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.actions.onUiClick();
+        this.createRoomDraft.bestOf = Number(btn.dataset.ccfgSets) as BestOfSets;
+        this.renderOnlineMenu();
+      });
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-ccfg-diff]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.actions.onUiClick();
+        this.createRoomDraft.difficulty = btn.dataset.ccfgDiff as BotDifficulty;
+        this.renderOnlineMenu();
+      });
+    });
+    document.getElementById('btn-ccfg-bots')?.addEventListener('click', () => {
+      this.actions.onUiClick();
+      this.createRoomDraft.fillWithBots = !this.createRoomDraft.fillWithBots;
+      this.renderOnlineMenu();
+    });
+    document.getElementById('btn-ccfg-public')?.addEventListener('click', () => {
+      this.actions.onUiClick();
+      this.createRoomDraft.isPublic = !this.createRoomDraft.isPublic;
+      this.renderOnlineMenu();
+    });
 
     document.getElementById('btn-quick-match')?.addEventListener('click', () => {
       if (!isConnected) return;
@@ -617,7 +791,7 @@ export class UIManager {
       if (!isConnected) return;
       this.actions.onUiClick();
       this.onlineError = null;
-      this.actions.onCreateRoom({ ...DEFAULT_ONLINE_ROOM_CFG });
+      this.actions.onCreateRoom({ ...this.createRoomDraft });
     });
 
     document.getElementById('join-code-form')?.addEventListener('submit', (e) => {

@@ -1924,7 +1924,121 @@ body,
   justify-content: flex-start;
 }
 
+/* --- Online Hub (Public Lobbies Browser + Create Room Options) --- */
+.online-hub-card {
+  width: min(860px, 96vw);
+  max-height: calc(100vh - 36px);
+  overflow-y: auto;
+}
+
+.online-hub-grid {
+  display: grid;
+  grid-template-columns: 1.15fr 0.95fr;
+  gap: 14px;
+  margin-top: 10px;
+}
+
+.online-panel-box {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 16px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+}
+
+.online-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.online-panel-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--sun-gold);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.online-rooms-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 165px;
+  max-height: 255px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.online-rooms-empty {
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: center;
+  padding: 28px 14px;
+  background: rgba(8, 22, 38, 0.35);
+  border-radius: 12px;
+  border: 1px dashed rgba(255, 255, 255, 0.14);
+}
+
+.online-room-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: rgba(8, 22, 38, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  padding: 9px 11px;
+}
+
+.online-room-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.online-room-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: #f4f8fd;
+  margin-bottom: 3px;
+}
+
+.online-room-code {
+  background: rgba(255, 212, 59, 0.18);
+  color: #ffe066;
+  border: 1px solid rgba(255, 212, 59, 0.45);
+  border-radius: 6px;
+  padding: 1px 6px;
+  font-family: monospace;
+  font-weight: 800;
+  font-size: 12px;
+}
+
+.online-room-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.online-room-join-btn {
+  width: auto;
+  padding: 7px 14px;
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+
 @media (max-width: 860px) {
+  .online-hub-grid {
+    grid-template-columns: 1fr;
+  }
   .menu-split-overlay {
     justify-content: center;
     padding-right: 16px;

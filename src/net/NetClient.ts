@@ -8,6 +8,7 @@ import {
   type InputCommand,
   type MatchConfigOnline,
   type MatchSnapshot,
+  type PublicRoomSummary,
   type RoomStatePayload,
   type ServerMessage,
 } from './protocol';
@@ -24,6 +25,7 @@ export interface NetClientCallbacks {
   onWelcome?: (clientId: string, serverTime: number) => void;
   onError?: (code: string, message: string) => void;
   onRoomState?: (room: RoomStatePayload) => void;
+  onRoomsList?: (rooms: PublicRoomSummary[]) => void;
   onMatchStart?: (yourPlayerId: string, initialState: MatchState, serverTick: number) => void;
   onSnapshot?: (tick: number, lastProcessedSeq: number, state: MatchSnapshot, receivedAtMs: number) => void;
   onEvents?: (tick: number, events: SimEvent[]) => void;
@@ -225,6 +227,10 @@ export class NetClient {
     this.sendRaw({ t: 'quick_match', v: PROTOCOL_VERSION });
   }
 
+  public listRooms(): void {
+    this.sendRaw({ t: 'list_rooms', v: PROTOCOL_VERSION });
+  }
+
   public chooseSlot(team: 'A' | 'B', slotIndex: number): void {
     this.sendRaw({ t: 'choose_slot', v: PROTOCOL_VERSION, team, slotIndex });
   }
@@ -289,6 +295,9 @@ export class NetClient {
         break;
       case 'room_state':
         this.callbacks.onRoomState?.(msg.room);
+        break;
+      case 'rooms_list':
+        this.callbacks.onRoomsList?.(msg.rooms);
         break;
       case 'match_start':
         this.callbacks.onMatchStart?.(msg.yourPlayerId, msg.initialState, msg.serverTick);

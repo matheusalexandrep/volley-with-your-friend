@@ -1,5 +1,5 @@
 import { GAME_CONFIG } from '../src/game/config';
-import type { MatchConfigOnline } from '../src/net/protocol';
+import type { MatchConfigOnline, PublicRoomSummary } from '../src/net/protocol';
 import type { ClientSession } from './ClientSession';
 import type { OnlineMatchRecordInput } from './db/client';
 import { Room } from './Room';
@@ -43,6 +43,22 @@ export class RoomManager {
 
   public getRoomCount(): number {
     return this.rooms.size;
+  }
+
+  public listPublicRooms(): PublicRoomSummary[] {
+    const list: PublicRoomSummary[] = [];
+    for (const room of this.rooms.values()) {
+      if (!room.config.isPublic) continue;
+      if (room.getConnectedCount() === 0) continue;
+      list.push(room.getPublicSummary());
+    }
+    // Lobby rooms first, then newest/most populated
+    list.sort((a, b) => {
+      if (a.phase === 'lobby' && b.phase !== 'lobby') return -1;
+      if (a.phase !== 'lobby' && b.phase === 'lobby') return 1;
+      return b.humanCount - a.humanCount;
+    });
+    return list;
   }
 
   public getRoomForClient(clientId: string): Room | undefined {

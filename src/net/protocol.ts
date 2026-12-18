@@ -53,6 +53,19 @@ export interface RoomStatePayload {
   rematchVotes: string[];
 }
 
+export interface PublicRoomSummary {
+  code: string;
+  hostName: string;
+  teamFormat: TeamFormat;
+  pointsPerSet: PointsPerSet;
+  bestOf: BestOfSets;
+  difficulty: BotDifficulty;
+  fillWithBots: boolean;
+  humanCount: number;
+  maxPlayers: number;
+  phase: RoomPhase;
+}
+
 export interface InputCommand {
   seq: number;
   tick: number;
@@ -210,6 +223,10 @@ export const ClientMessageSchema = z.discriminatedUnion('t', [
     v: z.number().int(),
   }),
   z.object({
+    t: z.literal('list_rooms'),
+    v: z.number().int(),
+  }),
+  z.object({
     t: z.literal('choose_slot'),
     v: z.number().int(),
     team: z.enum(['A', 'B']),
@@ -262,6 +279,7 @@ export type ServerMessage =
   | { t: 'welcome'; v: number; clientId: string; serverTime: number }
   | { t: 'error'; v: number; code: string; message: string }
   | { t: 'room_state'; v: number; room: RoomStatePayload }
+  | { t: 'rooms_list'; v: number; rooms: PublicRoomSummary[] }
   | {
       t: 'match_start';
       v: number;

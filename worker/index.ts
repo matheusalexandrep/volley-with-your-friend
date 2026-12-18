@@ -116,6 +116,7 @@ export class VolleyHubDO implements DurableObject {
       if (session.clientId && this.activeClientIdToSession.get(session.clientId) === session) {
         this.activeClientIdToSession.delete(session.clientId);
         this.roomManager.leaveCurrentRoom(session, false);
+        this.broadcastPublicRooms();
       }
       this.stopSweepTimerIfIdle();
     };
@@ -157,6 +158,23 @@ export class VolleyHubDO implements DurableObject {
     ) {
       clearInterval(this.sweepTimer);
       this.sweepTimer = null;
+    }
+  }
+
+  private sendRoomsListTo(target: ClientSession): void {
+    target.send({
+      t: 'rooms_list',
+      v: PROTOCOL_VERSION,
+      rooms: this.roomManager.listPublicRooms(),
+    });
+  }
+
+  private broadcastPublicRooms(): void {
+    const rooms = this.roomManager.listPublicRooms();
+    for (const s of this.sessions) {
+      if (s.authenticated && !s.roomCode) {
+        s.send({ t: 'rooms_list', v: PROTOCOL_VERSION, rooms });
+      }
     }
   }
 
@@ -203,7 +221,10 @@ export class VolleyHubDO implements DurableObject {
         });
       }
 
-      this.roomManager.tryReconnect(session);
+      const restored = this.roomManager.tryReconnect(session);
+      if (!restored) {
+        this.sendRoomsListTo(session);
+      }
       return;
     }
 
@@ -213,21 +234,30 @@ export class VolleyHubDO implements DurableObject {
     }
 
     switch (msg.t) {
+      case 'list_rooms': {
+        this.sendRoomsListTo(session);
+        break;
+      }
       case 'create_room': {
         this.roomManager.createRoom(session, msg.config);
+        this.broadcastPublicRooms();
         break;
       }
       case 'join_room': {
         const res = this.roomManager.joinRoom(session, msg.code);
         if (!res.ok) session.sendError(res.code, res.message);
+        else this.broadcastPublicRooms();
         break;
       }
       case 'leave_room': {
         this.roomManager.leaveCurrentRoom(session, true);
+        this.sendRoomsListTo(session);
+        this.broadcastPublicRooms();
         break;
       }
       case 'quick_match': {
         this.roomManager.quickMatch(session);
+        this.broadcastPublicRooms();
         break;
       }
       case 'choose_slot': {
@@ -258,6 +288,7 @@ export class VolleyHubDO implements DurableObject {
         }
         const res = room.updateConfig(session.clientId, msg.config);
         if (!res.ok) session.sendError(res.code, res.message);
+        else this.broadcastPublicRooms();
         break;
       }
       case 'start_match': {
@@ -268,6 +299,7 @@ export class VolleyHubDO implements DurableObject {
         }
         const res = room.startMatch(session.clientId);
         if (!res.ok) session.sendError(res.code, res.message);
+        else this.broadcastPublicRooms();
         break;
       }
       case 'input': {

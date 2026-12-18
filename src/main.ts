@@ -111,6 +111,9 @@ class VolleyApp {
           this.ui.setScreen('lobby');
         }
       },
+      onRoomsList: (rooms) => {
+        this.ui.setPublicRooms(rooms);
+      },
       onMatchStart: (yourPlayerId, initialState, serverTick) => {
         this.startOnlineMatch(yourPlayerId, initialState, serverTick);
       },
@@ -185,6 +188,7 @@ class VolleyApp {
       onCreateRoom: (cfg) => this.netClient.createRoom(cfg),
       onJoinRoom: (code) => this.netClient.joinRoom(code),
       onQuickMatch: () => this.netClient.quickMatch(),
+      onRefreshRooms: () => this.netClient.listRooms(),
       onLeaveRoom: () => {
         this.netClient.leaveRoom();
         this.cleanupSession();
