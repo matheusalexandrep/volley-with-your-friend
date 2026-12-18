@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import type { WebSocket } from 'ws';
 import { ClientSession } from '../../server/ClientSession';
 import { DEFAULT_ONLINE_CONFIG, RoomManager } from '../../server/RoomManager';
+import { P2PHostSession } from '../core/GameSession';
 import { GAME_CONFIG } from '../game/config';
+import { createEmptyInput } from '../game/types';
+import type { P2PMesh, P2PMessage } from '../net/P2PMesh';
 import type { ServerMessage } from '../net/protocol';
 
 function createMockSession(clientId: string, name: string): {
@@ -92,5 +95,79 @@ describe('Room & RoomManager Lifecycle', () => {
     expect(room.getConnectedCount()).toBe(0);
     manager.sweep(now + GAME_CONFIG.net.emptyRoomTtlMs + 100);
     expect(manager.getRoomCount()).toBe(0);
+  });
+
+  it('allows two humans on the same team (A-0 & A-1) to expand 1v1->2v2, preserve ready, and start in Room & P2PHostSession', () => {
+    const manager = new RoomManager();
+    const alice = createMockSession('client-alice', 'Alice');
+    const bob = createMockSession('client-bob', 'Bob');
+
+    // Start in 1v1 with fillWithBots=false
+    const room = manager.createRoom(alice.session, {
+      ...DEFAULT_ONLINE_CONFIG,
+      teamFormat: 1,
+      fillWithBots: false,
+    });
+    expect(manager.joinRoom(bob.session, room.code).ok).toBe(true);
+    expect(room.setReady('client-bob', true).ok).toBe(true);
+
+    // Host expands 1v1 -> 2v2: auto-enables fillWithBots and preserves Bob's ready state
+    const cfgRes = room.updateConfig('client-alice', {
+      ...room.config,
+      teamFormat: 2,
+    });
+    expect(cfgRes.ok).toBe(true);
+    expect(room.config.fillWithBots).toBe(true);
+
+    // Bob moves onto Alice's team (A-1) and keeps ready=true
+    expect(room.chooseSlot('client-bob', 'A', 1).ok).toBe(true);
+    const payloadBeforeStart = room.getRoomStatePayload();
+    const bobSlot = payloadBeforeStart.slots.find((s) => s.clientId === 'client-bob')!;
+    expect(bobSlot.team).toBe('A');
+    expect(bobSlot.slotIndex).toBe(1);
+    expect(bobSlot.ready).toBe(true);
+
+    // Verify P2PHostSession also launches cleanly with A-0 (local) + A-1 (remote) vs B-0 & B-1 (bots)
+    const sentToPeers: Array<{ peerId: string; msg: P2PMessage }> = [];
+    const fakeMesh = {
+      sendToPeer: (peerId: string, msg: P2PMessage) => {
+        sentToPeers.push({ peerId, msg });
+      },
+      broadcastToGuests: () => {},
+      getPeerRtt: () => 25,
+    } as unknown as P2PMesh;
+    const p2pHost = new P2PHostSession(fakeMesh, payloadBeforeStart, 'client-alice');
+    expect(p2pHost.localPlayerId).toBe('A-0');
+    const startMsg = sentToPeers.find((e) => e.peerId === 'client-bob' && e.msg.t === 'p2p_match_start');
+    expect(startMsg).toBeDefined();
+    if (startMsg && startMsg.msg.t === 'p2p_match_start') {
+      expect(startMsg.msg.yourPlayerId).toBe('A-1');
+    }
+    for (let i = 0; i < 30; i++) {
+      p2pHost.step(1 / 60, createEmptyInput());
+    }
+    const p2pState = p2pHost.getRenderState();
+    expect(p2pState.players.find((p) => p.id === 'A-0')!.controller).toBe('local');
+    expect(p2pState.players.find((p) => p.id === 'A-1')!.controller).toBe('remote');
+    expect(p2pState.players.find((p) => p.id === 'B-0')!.controller).toBe('bot');
+    expect(p2pState.players.find((p) => p.id === 'B-1')!.controller).toBe('bot');
+
+    // Host starts authoritative Room match WITHOUT separately calling setReady on host
+    const started = room.startMatch('client-alice');
+    expect(started.ok).toBe(true);
+    expect(room.phase).toBe('playing');
+
+    const sim = room.getSim()!;
+    expect(sim.state.players.find((p) => p.id === 'A-0')!.controller).toBe('remote');
+    expect(sim.state.players.find((p) => p.id === 'A-1')!.controller).toBe('remote');
+    expect(sim.state.players.find((p) => p.id === 'B-0')!.controller).toBe('bot');
+    expect(sim.state.players.find((p) => p.id === 'B-1')!.controller).toBe('bot');
+
+    for (let i = 0; i < 60; i++) {
+      room.stepAuthoritativeTick();
+    }
+    expect(sim.state.tick).toBe(60);
+
+    room.dispose();
   });
 });

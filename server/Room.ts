@@ -273,7 +273,6 @@ export class Room {
 
     member.team = team;
     member.slotIndex = slotIndex;
-    member.ready = false;
     this.broadcastRoomState();
     return { ok: true };
   }
@@ -308,12 +307,16 @@ export class Room {
       };
     }
 
+    const prevFormat = this.config.teamFormat;
     this.config = { ...newConfig };
+    // Auto-enable bot fill when expanding team size with open slots (e.g., 2 humans switching 1v1 -> 2v2)
+    if (this.config.teamFormat > prevFormat && this.members.size < this.config.teamFormat * 2) {
+      this.config.fillWithBots = true;
+    }
 
     // Reposition any member whose slotIndex exceeds the new teamFormat
     const displaced: RoomMember[] = [];
     for (const m of this.members.values()) {
-      m.ready = false;
       if (m.slotIndex >= this.config.teamFormat) {
         displaced.push(m);
       }
@@ -340,11 +343,17 @@ export class Room {
       return { ok: false, code: 'NOT_HOST', message: 'Apenas o host pode iniciar a partida.' };
     }
 
+    const hostMember = this.members.get(clientId);
+    if (hostMember) {
+      hostMember.ready = true;
+    }
+
     const connectedMembers = Array.from(this.members.values()).filter((m) => m.connected);
     if (connectedMembers.length === 0) {
       return { ok: false, code: 'NO_PLAYERS', message: 'Sem jogadores conectados.' };
     }
-    if (!connectedMembers.every((m) => m.ready)) {
+    const notReady = connectedMembers.filter((m) => m.clientId !== this.hostId && !m.ready);
+    if (notReady.length > 0) {
       return {
         ok: false,
         code: 'NOT_ALL_READY',
@@ -357,7 +366,7 @@ export class Room {
       return {
         ok: false,
         code: 'SLOTS_OPEN',
-        message: 'Ative "Preencher com Bots" ou aguarde todos os slots serem preenchidos.',
+        message: 'Ative "🤖 +Bots" ou aguarde todos os slots serem preenchidos.',
       };
     }
 

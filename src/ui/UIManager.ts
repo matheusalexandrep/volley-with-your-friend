@@ -849,8 +849,11 @@ export class UIManager {
     const mySlot = room.slots.find((s) => s.clientId === this.clientId);
     const myReady = mySlot?.ready ?? false;
     const connectedHumans = room.slots.filter((s) => !s.isBot && s.clientId && s.connected);
-    const allReady = connectedHumans.length > 0 && connectedHumans.every((s) => s.ready);
-    const slotsOk = room.config.fillWithBots || connectedHumans.length >= room.config.teamFormat * 2;
+    const otherHumans = connectedHumans.filter((s) => s.clientId !== room.hostId);
+    const notReadyOthers = otherHumans.filter((s) => !s.ready);
+    const allReady = connectedHumans.length > 0 && notReadyOthers.length === 0;
+    const missingSlots = Math.max(0, room.config.teamFormat * 2 - connectedHumans.length);
+    const slotsOk = room.config.fillWithBots || missingSlots === 0;
     const canStart = isHost && allReady && slotsOk;
 
     const remoteHumans = connectedHumans.filter((s) => s.clientId !== this.clientId);
@@ -893,8 +896,8 @@ export class UIManager {
                 ${
                   s.clientId
                     ? `${p2pBadge}
-                       <span class="${s.ready ? 'badge-ready' : 'badge-wait'}">${s.ready ? 'Pronto' : 'Aguardando'}</span>`
-                    : `<span class="badge-bot">${room.config.fillWithBots ? 'Bot' : 'Livre • Entrar'}</span>`
+                       <span class="${isSlotHost || s.ready ? 'badge-ready' : 'badge-wait'}">${isSlotHost ? 'Host' : s.ready ? 'Pronto' : 'Aguardando'}</span>`
+                    : `<span class="badge-bot">${room.config.fillWithBots ? 'Bot • Entrar' : 'Livre • Entrar'}</span>`
                 }
               </div>
             </div>
@@ -995,17 +998,33 @@ export class UIManager {
             </form>
           </div>
 
+          ${
+            isHost && !slotsOk
+              ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;margin-top:8px;border-radius:10px;background:rgba(255,212,59,0.14);border:1px solid rgba(255,212,59,0.4);color:#ffe066;font-size:12px;font-weight:700;">
+                   <span>⚠️ Faltam ${missingSlots} vaga(s) para ${cfg.teamFormat}v${cfg.teamFormat} (ative Bots para preencher o outro time).</span>
+                   <button type="button" class="btn btn-teal" style="width:auto;padding:5px 12px;font-size:12px;white-space:nowrap;" id="btn-lobby-enable-bots">🤖 Ativar +Bots</button>
+                 </div>`
+              : isHost && notReadyOthers.length > 0
+                ? `<div style="padding:7px 12px;margin-top:8px;border-radius:10px;background:rgba(116,192,252,0.12);border:1px solid rgba(116,192,252,0.3);color:#a5d8ff;font-size:12px;font-weight:600;text-align:center;">
+                     ⏳ Aguardando ${notReadyOthers.map((s) => this.escapeHtml(s.name)).join(', ')} clicar em "Marcar Pronto".
+                   </div>`
+                : !isHost && !myReady
+                  ? `<div style="padding:7px 12px;margin-top:8px;border-radius:10px;background:rgba(99,230,190,0.12);border:1px solid rgba(99,230,190,0.3);color:#96f2d7;font-size:12px;font-weight:600;text-align:center;">
+                       👉 Clique em "Marcar Pronto" para o host poder iniciar a partida.
+                     </div>`
+                  : ''
+          }
+
           <div class="btn-row" style="margin-top:8px;">
             <button type="button" class="btn btn-ghost" id="btn-lobby-leave">Sair</button>
-            <button type="button" class="btn ${myReady ? 'btn-secondary' : 'btn-teal'}" style="flex:1;" id="btn-lobby-ready">
-              ${myReady ? '✓ Pronto (Cancelar)' : 'Marcar Pronto'}
-            </button>
             ${
               isHost
                 ? `<button type="button" class="btn btn-primary" style="flex:1;${!canStart ? 'opacity:0.5;cursor:not-allowed;' : ''}" id="btn-lobby-start" ${!canStart ? 'disabled' : ''}>
                      ${allP2PReady ? 'Iniciar Partida ⚡ P2P' : 'Iniciar Partida 🏐'}
                    </button>`
-                : ''
+                : `<button type="button" class="btn ${myReady ? 'btn-secondary' : 'btn-teal'}" style="flex:1;" id="btn-lobby-ready">
+                     ${myReady ? '✓ Pronto (Cancelar)' : 'Marcar Pronto'}
+                   </button>`
             }
           </div>
         </div>
@@ -1031,11 +1050,21 @@ export class UIManager {
       this.root.querySelectorAll<HTMLButtonElement>('[data-lcfg-format]').forEach((el) => {
         el.addEventListener('click', () => {
           this.actions.onUiClick();
+          const nextFormat = Number(el.dataset.lcfgFormat) as TeamFormat;
+          const nextFillWithBots =
+            nextFormat > cfg.teamFormat && connectedHumans.length < nextFormat * 2
+              ? true
+              : cfg.fillWithBots;
           this.actions.onUpdateRoomConfig({
             ...cfg,
-            teamFormat: Number(el.dataset.lcfgFormat) as TeamFormat,
+            teamFormat: nextFormat,
+            fillWithBots: nextFillWithBots,
           });
         });
+      });
+      document.getElementById('btn-lobby-enable-bots')?.addEventListener('click', () => {
+        this.actions.onUiClick();
+        this.actions.onUpdateRoomConfig({ ...cfg, fillWithBots: true });
       });
       this.root.querySelectorAll<HTMLButtonElement>('[data-lcfg-pts]').forEach((el) => {
         el.addEventListener('click', () => {
