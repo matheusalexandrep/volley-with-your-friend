@@ -414,6 +414,10 @@ var ClientMessageSchema = z.discriminatedUnion("t", [
     v: z.number().int()
   }),
   z.object({
+    t: z.literal("list_rooms"),
+    v: z.number().int()
+  }),
+  z.object({
     t: z.literal("choose_slot"),
     v: z.number().int(),
     team: z.enum(["A", "B"]),
@@ -4355,6 +4359,25 @@ var Room = class {
     if (!this.config.isPublic || this.phase !== "lobby") return false;
     return this.findFirstFreeSlot() !== null;
   }
+  getPublicSummary() {
+    const host = this.members.get(this.hostId);
+    let connectedHumans = 0;
+    for (const m of this.members.values()) {
+      if (m.connected) connectedHumans++;
+    }
+    return {
+      code: this.code,
+      hostName: host?.name ?? "Host",
+      teamFormat: this.config.teamFormat,
+      pointsPerSet: this.config.pointsPerSet,
+      bestOf: this.config.bestOf,
+      difficulty: this.config.difficulty,
+      fillWithBots: this.config.fillWithBots,
+      humanCount: connectedHumans,
+      maxPlayers: this.config.teamFormat * 2,
+      phase: this.phase
+    };
+  }
   getPlayerId(team, slotIndex) {
     return `${team}-${slotIndex}`;
   }
@@ -4921,6 +4944,20 @@ var RoomManager = class {
   getRoomCount() {
     return this.rooms.size;
   }
+  listPublicRooms() {
+    const list = [];
+    for (const room of this.rooms.values()) {
+      if (!room.config.isPublic) continue;
+      if (room.getConnectedCount() === 0) continue;
+      list.push(room.getPublicSummary());
+    }
+    list.sort((a, b) => {
+      if (a.phase === "lobby" && b.phase !== "lobby") return -1;
+      if (a.phase !== "lobby" && b.phase === "lobby") return 1;
+      return b.humanCount - a.humanCount;
+    });
+    return list;
+  }
   getRoomForClient(clientId) {
     const code = this.clientToRoom.get(clientId);
     if (!code) return void 0;
@@ -5070,6 +5107,21 @@ async function createGameServer(options) {
   });
   const sessions = /* @__PURE__ */ new Set();
   const activeClientIdToSession = /* @__PURE__ */ new Map();
+  const sendRoomsListTo = (target) => {
+    target.send({
+      t: "rooms_list",
+      v: PROTOCOL_VERSION,
+      rooms: roomManager.listPublicRooms()
+    });
+  };
+  const broadcastPublicRooms = () => {
+    const rooms = roomManager.listPublicRooms();
+    for (const s of sessions) {
+      if (s.authenticated && !s.roomCode) {
+        s.send({ t: "rooms_list", v: PROTOCOL_VERSION, rooms });
+      }
+    }
+  };
   const httpServer = http.createServer((req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, PUT, OPTIONS");
@@ -5195,7 +5247,10 @@ async function createGameServer(options) {
           console.error("[VWYF DB] Falha ao registrar perfil:", err instanceof Error ? err.message : err);
         });
       }
-      roomManager.tryReconnect(session);
+      const restored = roomManager.tryReconnect(session);
+      if (!restored) {
+        sendRoomsListTo(session);
+      }
       return;
     }
     if (!session.authenticated) {
@@ -5203,21 +5258,30 @@ async function createGameServer(options) {
       return;
     }
     switch (msg.t) {
+      case "list_rooms": {
+        sendRoomsListTo(session);
+        break;
+      }
       case "create_room": {
         roomManager.createRoom(session, msg.config);
+        broadcastPublicRooms();
         break;
       }
       case "join_room": {
         const res = roomManager.joinRoom(session, msg.code);
         if (!res.ok) session.sendError(res.code, res.message);
+        else broadcastPublicRooms();
         break;
       }
       case "leave_room": {
         roomManager.leaveCurrentRoom(session, true);
+        sendRoomsListTo(session);
+        broadcastPublicRooms();
         break;
       }
       case "quick_match": {
         roomManager.quickMatch(session);
+        broadcastPublicRooms();
         break;
       }
       case "choose_slot": {
@@ -5248,6 +5312,7 @@ async function createGameServer(options) {
         }
         const res = room.updateConfig(session.clientId, msg.config);
         if (!res.ok) session.sendError(res.code, res.message);
+        else broadcastPublicRooms();
         break;
       }
       case "start_match": {
@@ -5258,6 +5323,7 @@ async function createGameServer(options) {
         }
         const res = room.startMatch(session.clientId);
         if (!res.ok) session.sendError(res.code, res.message);
+        else broadcastPublicRooms();
         break;
       }
       case "input": {
@@ -5328,6 +5394,7 @@ async function createGameServer(options) {
       if (session.clientId && activeClientIdToSession.get(session.clientId) === session) {
         activeClientIdToSession.delete(session.clientId);
         roomManager.leaveCurrentRoom(session, false);
+        broadcastPublicRooms();
       }
     });
     ws.on("error", () => {
