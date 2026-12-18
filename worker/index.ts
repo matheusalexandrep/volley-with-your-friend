@@ -328,6 +328,13 @@ export class VolleyHubDO implements DurableObject {
   }
 }
 
+const HUB_NAME = 'hub-sam-v1';
+
+function getHubStub(env: Env): DurableObjectStub {
+  const id = env.VOLLEY_HUB.idFromName(HUB_NAME);
+  return env.VOLLEY_HUB.get(id, { locationHint: 'sam' });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === 'OPTIONS') {
@@ -338,18 +345,15 @@ export default {
     const pathname = url.pathname;
     const upgrade = request.headers.get('Upgrade');
 
-    // WebSocket entrypoint (/ws or root WS upgrade)
+    // WebSocket entrypoint (/ws or root WS upgrade) -> pinned to South America (São Paulo)
     if (pathname === '/ws' || pathname === '/ws/' || (upgrade && upgrade.toLowerCase() === 'websocket')) {
-      const id = env.VOLLEY_HUB.idFromName('global-hub');
-      const stub = env.VOLLEY_HUB.get(id);
-      return stub.fetch(request);
+      return getHubStub(env).fetch(request);
     }
 
     const db = new EdgeNeonDb(env.DATABASE_URL ?? null);
 
     if (request.method === 'GET' && (pathname === '/health' || pathname === '/health/' || pathname === '/')) {
-      const id = env.VOLLEY_HUB.idFromName('global-hub');
-      const stub = env.VOLLEY_HUB.get(id);
+      const stub = getHubStub(env);
       const [statsRes, dbHealth] = await Promise.all([
         stub.fetch('https://hub.internal/internal/stats').then((r) => r.json() as Promise<{
           rooms: number;
@@ -361,6 +365,7 @@ export default {
       return jsonResponse({
         status: 'ok',
         runtime: 'cloudflare-worker',
+        regionHint: 'sam',
         protocolVersion: PROTOCOL_VERSION,
         ...statsRes,
         database: dbHealth,

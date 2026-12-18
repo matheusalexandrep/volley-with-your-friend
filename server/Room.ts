@@ -524,12 +524,12 @@ export class Room {
     }
 
     this.snapshotAccumSec += this.fixedDt;
-    // Broadcast immediately on every tick while spikeCharge is active so defenders see the ground marker in real time!
-    if (
-      this.snapshotAccumSec >= this.snapshotIntervalSec - 1e-6 ||
-      events.length > 0 ||
+    // During active spike charge, send at ~30 Hz so defenders see the ground marker smoothly without saturating WS
+    const targetSnapInterval =
       this.sim.state.spikeCharge !== null
-    ) {
+        ? Math.min(this.snapshotIntervalSec, 1 / 30)
+        : this.snapshotIntervalSec;
+    if (this.snapshotAccumSec >= targetSnapInterval - 1e-6 || events.length > 0) {
       this.snapshotAccumSec = 0;
       const snap = extractMatchSnapshot(this.sim.state);
       for (const m of this.members.values()) {
@@ -662,7 +662,7 @@ export class Room {
     this.accumulatorSec = 0;
     this.snapshotAccumSec = 0;
 
-    // 8ms polling with performance.now() fixed-timestep accumulator (60 Hz authoritative sim)
+    // 16ms timer with performance.now() fixed-timestep accumulator (60 Hz authoritative sim, low CPU/WS overhead)
     this.loopTimer = setInterval(() => {
       const now = performance.now();
       const rawDt = Math.min(0.1, Math.max(0, (now - this.lastLoopMs) / 1000));
@@ -679,7 +679,7 @@ export class Room {
       if (steps >= 5) {
         this.accumulatorSec = 0;
       }
-    }, 8);
+    }, 16);
   }
 
   private stopMatchLoop(): void {

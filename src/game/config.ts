@@ -255,7 +255,7 @@ export const GAME_CONFIG = {
     protocolVersion: 1,
     defaultServerPort: 8080,
     /** Authoritative snapshot broadcast frequency (Hz) */
-    snapshotRateHz: 25,
+    snapshotRateHz: 20,
     /** Client interpolation buffer delay for ball & remote players (ms) */
     interpDelayMs: 100,
     /** Number of recent inputs packed into every client input packet */
