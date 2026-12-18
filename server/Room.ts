@@ -18,6 +18,7 @@ import {
 } from '../src/net/protocol';
 import { MatchSim } from '../src/sim/MatchSim';
 import type { ClientSession } from './ClientSession';
+import type { MatchParticipantSummary, OnlineMatchRecordInput } from './db/client';
 
 const BOT_FILL_NAMES_A = ['Bot Léo', 'Bot Caio', 'Bot Bia', 'Bot Duda'];
 const BOT_FILL_NAMES_B = ['Bot Vini', 'Bot Rafa', 'Bot Nina', 'Bot Téo'];
@@ -53,17 +54,20 @@ export class Room {
   private readonly fixedDt = 1 / GAME_CONFIG.tickRate;
   private readonly snapshotIntervalSec = 1 / GAME_CONFIG.net.snapshotRateHz;
   private readonly onMemberRemoved?: (clientId: string, code: string) => void;
+  private readonly onMatchEnded?: (record: OnlineMatchRecordInput) => void;
 
   constructor(
     code: string,
     hostSession: ClientSession,
     config: MatchConfigOnline,
-    onMemberRemoved?: (clientId: string, code: string) => void
+    onMemberRemoved?: (clientId: string, code: string) => void,
+    onMatchEnded?: (record: OnlineMatchRecordInput) => void
   ) {
     this.code = code;
     this.hostId = hostSession.clientId;
     this.config = { ...config };
     this.onMemberRemoved = onMemberRemoved;
+    this.onMatchEnded = onMatchEnded;
     this.addClient(hostSession);
   }
 
@@ -524,10 +528,41 @@ export class Room {
       this.phase = 'ended';
       this.rematchVotes.clear();
       this.stopMatchLoop();
+      const finalState = this.sim.state;
+      const participants: MatchParticipantSummary[] = [];
+      for (const team of ['A', 'B'] as const) {
+        for (let slotIndex = 0; slotIndex < this.config.teamFormat; slotIndex++) {
+          const member = this.findMemberAtSlot(team, slotIndex);
+          const playerId = this.getPlayerId(team, slotIndex);
+          if (member) {
+            participants.push({
+              clientId: member.clientId,
+              playerId,
+              name: member.name,
+              team,
+              isBot: false,
+            });
+          } else {
+            const pState = finalState.players.find((p) => p.id === playerId);
+            participants.push({
+              clientId: null,
+              playerId,
+              name: pState?.name ?? 'Bot',
+              team,
+              isBot: true,
+            });
+          }
+        }
+      }
+      this.onMatchEnded?.({
+        roomCode: this.code,
+        finalState,
+        participants,
+      });
       this.broadcast({
         t: 'match_end',
         v: PROTOCOL_VERSION,
-        finalState: this.sim.state,
+        finalState,
         rematchVotes: [],
       });
       this.broadcastRoomState();

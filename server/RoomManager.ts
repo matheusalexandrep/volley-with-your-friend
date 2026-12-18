@@ -1,6 +1,7 @@
 import { GAME_CONFIG } from '../src/game/config';
 import type { MatchConfigOnline } from '../src/net/protocol';
 import type { ClientSession } from './ClientSession';
+import type { OnlineMatchRecordInput } from './db/client';
 import { Room } from './Room';
 
 // 5-char unambiguous alphabet (no 0/O/1/I)
@@ -19,6 +20,11 @@ export const DEFAULT_ONLINE_CONFIG: MatchConfigOnline = {
 export class RoomManager {
   private readonly rooms = new Map<string, Room>();
   private readonly clientToRoom = new Map<string, string>();
+  private readonly onMatchEnded?: (record: OnlineMatchRecordInput) => void;
+
+  constructor(options?: { onMatchEnded?: (record: OnlineMatchRecordInput) => void }) {
+    this.onMatchEnded = options?.onMatchEnded;
+  }
 
   public generateRoomCode(): string {
     for (let attempt = 0; attempt < 200; attempt++) {
@@ -48,11 +54,17 @@ export class RoomManager {
   public createRoom(session: ClientSession, config: MatchConfigOnline): Room {
     this.leaveCurrentRoom(session, true);
     const code = this.generateRoomCode();
-    const room = new Room(code, session, config, (removedClientId, removedCode) => {
-      if (this.clientToRoom.get(removedClientId) === removedCode) {
-        this.clientToRoom.delete(removedClientId);
-      }
-    });
+    const room = new Room(
+      code,
+      session,
+      config,
+      (removedClientId, removedCode) => {
+        if (this.clientToRoom.get(removedClientId) === removedCode) {
+          this.clientToRoom.delete(removedClientId);
+        }
+      },
+      this.onMatchEnded
+    );
     this.rooms.set(code, room);
     this.clientToRoom.set(session.clientId, code);
     return room;

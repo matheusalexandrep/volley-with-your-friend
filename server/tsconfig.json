@@ -13,6 +13,7 @@
   },
   "include": [
     "./**/*.ts",
+    "../src/core/Storage.ts",
     "../src/game/**/*.ts",
     "../src/sim/**/*.ts",
     "../src/ai/**/*.ts",

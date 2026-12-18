@@ -130,10 +130,37 @@ Em partidas online, o painel `F1` exibe RTT/ping, tick do servidor vs. tick loca
 
 ## Variáveis de Ambiente
 
+Copie `.env.example` para `.env` localmente (o `.env` está no `.gitignore` e nunca é versionado):
+
 | Variável | Onde | Padrão | Descrição |
 |---|---|---|---|
+| `DATABASE_URL` | Servidor (`server/db/client.ts`) | *(opcional)* | Connection string do **Neon DB (PostgreSQL)** com `?sslmode=require`. No GitHub Actions vem de `secrets.DATABASE_URL`. |
 | `PORT` | Servidor (`server/index.ts`) | `8080` | Porta HTTP/WebSocket escutada pelo servidor Node |
 | `VITE_WS_URL` | Cliente (`src/net/NetClient.ts`) | `/ws` (mesmo host) | URL completa do servidor WebSocket em produção (ex.: `wss://api.seu-jogo.com/ws`) |
+| `VITE_API_URL` | Cliente (`src/net/ProfileSync.ts`) | derivado de `VITE_WS_URL` ou mesma origem | URL HTTP opcional da API REST (`/api/*`) |
+
+---
+
+## Banco de Dados (Neon DB / PostgreSQL)
+
+O servidor usa `pg` (`Pool` otimizado para Neon serverless com SSL automático) em [`server/db/`](server/db/) e persiste:
+- **`players`**: perfil por `client_id`, nome sanitizado, aparência personalizada (`appearance` em `JSONB`) e estatísticas acumuladas (`matches_played`, `wins`, `losses`, `aces`, `attacks`, `blocks`).
+- **`matches`**: histórico das partidas online concluídas (código da sala, formato, sets, placares e participantes).
+
+### Endpoints REST & Saúde
+- `GET /health` — status do servidor + verificação de conexão e latência do Neon DB (`database`).
+- `GET /api/profile/:clientId` e `PUT /api/profile/:clientId` — leitura e sincronização de nome/aparência do jogador.
+- `GET /api/leaderboard` — ranking de jogadores por vitórias/estatísticas.
+- `GET /api/matches/recent` — histórico recente de partidas online.
+
+### Comandos & GitHub Actions
+```bash
+npm run db:migrate   # Cria/atualiza tabelas e índices no Neon DB (idempotente)
+npm run db:check     # Testa conexão e latência com o Neon DB
+```
+O workflow [`.github/workflows/ci-db.yml`](.github/workflows/ci-db.yml) roda testes, builds e aplica automaticamente `npm run db:migrate` e `npm run db:check` usando o secret `DATABASE_URL` configurado no GitHub.
+
+> **Nota**: Sem `DATABASE_URL` definida localmente, o servidor continua funcionando normalmente em modo memória/offline sem quebrar nenhuma partida ou teste.
 
 ---
 
@@ -144,7 +171,7 @@ Em partidas online, o painel `F1` exibe RTT/ping, tick do servidor vs. tick loca
 2. **Build Command**: `npm ci && npm run build:server`
 3. **Start Command**: `npm run start:server`
 4. **Health Check Path**: `/health`
-5. A plataforma injeta automaticamente `PORT`; o servidor já faz bind em `0.0.0.0:$PORT`.
+5. **Variáveis de ambiente**: configure `DATABASE_URL` com a string do **Neon DB**; a plataforma injeta `PORT` automaticamente (`0.0.0.0:$PORT`).
 
 ### 2. Cliente Estático (Netlify, Vercel ou Cloudflare Pages)
 1. **Build Command**: `npm ci && npm run build`

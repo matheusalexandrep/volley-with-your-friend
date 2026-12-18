@@ -28,6 +28,7 @@ import type {
 } from './game/types';
 import { HumanInput } from './input/HumanInput';
 import { NetClient } from './net/NetClient';
+import { syncProfileToCloud } from './net/ProfileSync';
 import { SceneRenderer } from './render/SceneRenderer';
 import { UIManager } from './ui/UIManager';
 
@@ -139,6 +140,7 @@ class VolleyApp {
       onSavePlayerName: (name) => {
         savePlayerName(name);
         this.netClient.setPlayerName(name);
+        void syncProfileToCloud(clientId, name, this.appearance);
       },
       onStartMatch: (config) => this.startOfflineMatch(config),
       onRematch: () => {
@@ -246,6 +248,7 @@ class VolleyApp {
         this.appearance = { ...saved };
         saveAppearance(this.appearance);
         this.renderer.setLocalAppearance(this.appearance);
+        void syncProfileToCloud(clientId, loadPlayerName() || 'Jogador', this.appearance);
       },
       onCancelAppearance: () => {
         this.renderer.resetPreviewLayers();

@@ -1,7 +1,9 @@
+import 'dotenv/config';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import { GAME_CONFIG } from '../src/game/config';
+import type { CharacterAppearance } from '../src/game/types';
 import { decodeMessage } from '../src/net/codec';
 import {
   PROTOCOL_VERSION,
@@ -10,44 +12,188 @@ import {
   type ClientMessage,
 } from '../src/net/protocol';
 import { ClientSession } from './ClientSession';
+import { DatabaseService } from './db/client';
 import { RoomManager } from './RoomManager';
 
 export interface GameServerInstance {
   httpServer: http.Server;
   wss: WebSocketServer;
   roomManager: RoomManager;
+  db: DatabaseService;
   port: number;
   close(): Promise<void>;
 }
 
-export function createGameServer(options?: {
+const MAX_HTTP_BODY_BYTES = 8192;
+const CLIENT_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
+
+function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on('data', (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > MAX_HTTP_BODY_BYTES) {
+        reject(new Error('PAYLOAD_TOO_LARGE'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        reject(new Error('INVALID_JSON'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(payload));
+}
+
+export async function createGameServer(options?: {
   port?: number;
   host?: string;
+  databaseUrl?: string | null;
+  disableDb?: boolean;
 }): Promise<GameServerInstance> {
   const port = options?.port ?? Number(process.env.PORT ?? GAME_CONFIG.net.defaultServerPort);
   const host = options?.host ?? '0.0.0.0';
   const startedAt = Date.now();
-  const roomManager = new RoomManager();
+  const dbUrl = options?.disableDb
+    ? null
+    : options?.databaseUrl !== undefined
+      ? options.databaseUrl
+      : (process.env.DATABASE_URL ?? null);
+  const db = new DatabaseService(dbUrl);
+
+  if (db.isConfigured()) {
+    try {
+      await db.init();
+      console.log('[VWYF Server] Neon DB (PostgreSQL) conectado e schema verificado.');
+    } catch (err) {
+      console.error(
+        '[VWYF Server] Aviso: falha ao inicializar Neon DB (continuando sem persistência):',
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+
+  const roomManager = new RoomManager({
+    onMatchEnded: (record) => {
+      if (!db.isReady()) return;
+      void db.recordOnlineMatch(record).catch((err) => {
+        console.error('[VWYF DB] Falha ao salvar partida:', err instanceof Error ? err.message : err);
+      });
+    },
+  });
   const sessions = new Set<ClientSession>();
   const activeClientIdToSession = new Map<string, ClientSession>();
 
   const httpServer = http.createServer((req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
-    if (req.url === '/health' || req.url === '/health/') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
+    res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    const parsedUrl = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+    const pathname = parsedUrl.pathname;
+
+    void (async () => {
+      if (req.method === 'GET' && (pathname === '/health' || pathname === '/health/')) {
+        const dbHealth = await db.ping();
+        sendJson(res, 200, {
           status: 'ok',
           protocolVersion: PROTOCOL_VERSION,
           rooms: roomManager.getRoomCount(),
           clients: sessions.size,
           uptimeSec: Math.round((Date.now() - startedAt) / 1000),
-        })
-      );
-      return;
-    }
-    res.writeHead(404, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'Not found' }));
+          database: dbHealth,
+        });
+        return;
+      }
+
+      if (pathname.startsWith('/api/profile/')) {
+        const clientId = decodeURIComponent(pathname.slice('/api/profile/'.length));
+        if (!CLIENT_ID_RE.test(clientId)) {
+          sendJson(res, 400, { error: 'clientId inválido.' });
+          return;
+        }
+        if (!db.isReady()) {
+          sendJson(res, 503, { error: 'Banco de dados não configurado ou indisponível.' });
+          return;
+        }
+
+        if (req.method === 'GET') {
+          const profile = await db.getPlayerProfile(clientId);
+          if (!profile) {
+            sendJson(res, 404, { error: 'Perfil não encontrado.' });
+            return;
+          }
+          sendJson(res, 200, { profile });
+          return;
+        }
+
+        if (req.method === 'PUT') {
+          let body: unknown;
+          try {
+            body = await readJsonBody(req);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'INVALID_JSON';
+            sendJson(res, msg === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: msg });
+            return;
+          }
+          if (!body || typeof body !== 'object') {
+            sendJson(res, 400, { error: 'Corpo JSON inválido.' });
+            return;
+          }
+          const payload = body as {
+            name?: unknown;
+            appearance?: Partial<CharacterAppearance> | null;
+          };
+          const rawName = typeof payload.name === 'string' ? payload.name : 'Jogador';
+          const profile = await db.upsertPlayerProfile(
+            clientId,
+            rawName,
+            payload.appearance ?? undefined
+          );
+          sendJson(res, 200, { profile });
+          return;
+        }
+      }
+
+      if (req.method === 'GET' && pathname === '/api/leaderboard') {
+        const limit = Number(parsedUrl.searchParams.get('limit') ?? 20);
+        const leaderboard = db.isReady() ? await db.getLeaderboard(Number.isFinite(limit) ? limit : 20) : [];
+        sendJson(res, 200, { databaseReady: db.isReady(), leaderboard });
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/matches/recent') {
+        const limit = Number(parsedUrl.searchParams.get('limit') ?? 20);
+        const matches = db.isReady() ? await db.getRecentMatches(Number.isFinite(limit) ? limit : 20) : [];
+        sendJson(res, 200, { databaseReady: db.isReady(), matches });
+        return;
+      }
+
+      sendJson(res, 404, { error: 'Not found' });
+    })().catch((err) => {
+      console.error('[VWYF HTTP] Erro ao processar requisição:', err);
+      if (!res.headersSent) {
+        sendJson(res, 500, { error: 'Internal server error' });
+      }
+    });
   });
 
   const wss = new WebSocketServer({
@@ -88,6 +234,12 @@ export function createGameServer(options?: {
         clientId: session.clientId,
         serverTime: Date.now(),
       });
+
+      if (db.isReady()) {
+        void db.upsertPlayerProfile(session.clientId, sanitizedName).catch((err) => {
+          console.error('[VWYF DB] Falha ao registrar perfil:', err instanceof Error ? err.message : err);
+        });
+      }
 
       // Automatically restore session to room if reconnecting within grace window
       roomManager.tryReconnect(session);
@@ -276,6 +428,7 @@ export function createGameServer(options?: {
         httpServer,
         wss,
         roomManager,
+        db,
         port: actualPort,
         close: () =>
           new Promise<void>((resClose) => {
@@ -290,7 +443,9 @@ export function createGameServer(options?: {
             }
             sessions.clear();
             wss.close(() => {
-              httpServer.close(() => resClose());
+              httpServer.close(() => {
+                void db.close().finally(() => resClose());
+              });
             });
           }),
       });

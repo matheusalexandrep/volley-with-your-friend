@@ -1,4 +1,5 @@
 // server/index.ts
+import "dotenv/config";
 import http from "node:http";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
@@ -757,6 +758,376 @@ var ClientSession = class {
     }
     this.chatTimestamps.push(nowMs);
     return true;
+  }
+};
+
+// server/db/client.ts
+import { Pool } from "pg";
+
+// src/core/Storage.ts
+var DEFAULT_APPEARANCE = {
+  skinColor: "#f2c29b",
+  hairStyle: "short",
+  hairColor: "#1c1917",
+  eyeColor: "#3d2514",
+  eyebrowStyle: "natural",
+  topStyle: "volleyball_jersey",
+  topColor: "#0ca678",
+  topAccentColor: "#ffe066",
+  jerseyNumber: 1,
+  bottomStyle: "volleyball_shorts",
+  bottomColor: "#162b4d",
+  shoeStyle: "sneaker",
+  shoeColor: "#f8f9fa",
+  headAccessory: "headband",
+  accessoryColor: "#ffe066",
+  wristbands: "both",
+  socks: "short"
+};
+var VALID_HAIR_STYLES = ["short", "medium", "long", "spiky", "buzz", "wavy", "curly"];
+var VALID_EYEBROW_STYLES = ["natural", "thick", "arched", "determined"];
+var VALID_TOP_STYLES = ["volleyball_jersey", "tank_top", "short_sleeve", "sport_shirt"];
+var VALID_BOTTOM_STYLES = ["volleyball_shorts", "sport_shorts", "striped_shorts"];
+var VALID_SHOE_STYLES = ["sneaker", "flip_flop", "barefoot"];
+var VALID_HEAD_ACC = ["none", "headband", "cap", "visor"];
+var VALID_WRISTBANDS = ["none", "both", "right"];
+var VALID_SOCKS = ["none", "short", "long"];
+function validHex(v, fallback) {
+  return typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v) ? v : fallback;
+}
+function validEnum(v, allowed, fallback) {
+  return typeof v === "string" && allowed.includes(v) ? v : fallback;
+}
+function sanitizeAppearance(raw) {
+  if (!raw || typeof raw !== "object") return { ...DEFAULT_APPEARANCE };
+  const num = typeof raw.jerseyNumber === "number" && Number.isFinite(raw.jerseyNumber) ? Math.max(1, Math.min(99, Math.round(raw.jerseyNumber))) : DEFAULT_APPEARANCE.jerseyNumber;
+  const rawShoe = raw.shoeStyle;
+  const normalizedShoe = rawShoe === "sneaker_classic" || rawShoe === "sneaker_pro" || rawShoe === "sneaker_runner" ? "sneaker" : rawShoe;
+  return {
+    skinColor: validHex(raw.skinColor, DEFAULT_APPEARANCE.skinColor),
+    hairStyle: validEnum(raw.hairStyle, VALID_HAIR_STYLES, DEFAULT_APPEARANCE.hairStyle),
+    hairColor: validHex(raw.hairColor, DEFAULT_APPEARANCE.hairColor),
+    eyeColor: validHex(raw.eyeColor, DEFAULT_APPEARANCE.eyeColor),
+    eyebrowStyle: validEnum(raw.eyebrowStyle, VALID_EYEBROW_STYLES, DEFAULT_APPEARANCE.eyebrowStyle),
+    topStyle: validEnum(raw.topStyle, VALID_TOP_STYLES, DEFAULT_APPEARANCE.topStyle),
+    topColor: validHex(raw.topColor, DEFAULT_APPEARANCE.topColor),
+    topAccentColor: validHex(raw.topAccentColor, DEFAULT_APPEARANCE.topAccentColor),
+    jerseyNumber: num,
+    bottomStyle: validEnum(raw.bottomStyle, VALID_BOTTOM_STYLES, DEFAULT_APPEARANCE.bottomStyle),
+    bottomColor: validHex(raw.bottomColor, DEFAULT_APPEARANCE.bottomColor),
+    shoeStyle: validEnum(normalizedShoe, VALID_SHOE_STYLES, DEFAULT_APPEARANCE.shoeStyle),
+    shoeColor: validHex(raw.shoeColor, DEFAULT_APPEARANCE.shoeColor),
+    headAccessory: validEnum(raw.headAccessory, VALID_HEAD_ACC, DEFAULT_APPEARANCE.headAccessory),
+    accessoryColor: validHex(raw.accessoryColor, DEFAULT_APPEARANCE.accessoryColor),
+    wristbands: validEnum(raw.wristbands, VALID_WRISTBANDS, DEFAULT_APPEARANCE.wristbands),
+    socks: validEnum(raw.socks, VALID_SOCKS, DEFAULT_APPEARANCE.socks)
+  };
+}
+
+// server/db/schema.ts
+var SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS players (
+    client_id TEXT PRIMARY KEY,
+    name VARCHAR(16) NOT NULL,
+    appearance JSONB NOT NULL DEFAULT '{}'::jsonb,
+    matches_played INTEGER NOT NULL DEFAULT 0,
+    wins INTEGER NOT NULL DEFAULT 0,
+    losses INTEGER NOT NULL DEFAULT 0,
+    aces INTEGER NOT NULL DEFAULT 0,
+    attacks INTEGER NOT NULL DEFAULT 0,
+    blocks INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_players_leaderboard
+    ON players (wins DESC, matches_played DESC, aces DESC, updated_at DESC);`,
+  `CREATE TABLE IF NOT EXISTS matches (
+    id BIGSERIAL PRIMARY KEY,
+    room_code VARCHAR(10) NOT NULL,
+    team_format SMALLINT NOT NULL,
+    points_per_set SMALLINT NOT NULL,
+    best_of SMALLINT NOT NULL,
+    winner_team VARCHAR(1) NOT NULL,
+    sets_a SMALLINT NOT NULL,
+    sets_b SMALLINT NOT NULL,
+    set_history JSONB NOT NULL DEFAULT '[]'::jsonb,
+    stats_a JSONB NOT NULL DEFAULT '{}'::jsonb,
+    stats_b JSONB NOT NULL DEFAULT '{}'::jsonb,
+    players JSONB NOT NULL DEFAULT '[]'::jsonb,
+    played_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_matches_played_at
+    ON matches (played_at DESC);`
+];
+
+// server/db/client.ts
+function buildPoolConfig(databaseUrl) {
+  const isLocal = databaseUrl.includes("localhost") || databaseUrl.includes("127.0.0.1") || databaseUrl.includes("sslmode=disable");
+  return {
+    connectionString: databaseUrl,
+    max: 5,
+    idleTimeoutMillis: 3e4,
+    connectionTimeoutMillis: 1e4,
+    ssl: isLocal ? void 0 : { rejectUnauthorized: false }
+  };
+}
+var DatabaseService = class {
+  databaseUrl;
+  pool = null;
+  ready = false;
+  constructor(databaseUrl) {
+    const trimmed = databaseUrl?.trim() ?? "";
+    this.databaseUrl = trimmed.length > 0 ? trimmed : null;
+  }
+  isConfigured() {
+    return this.databaseUrl !== null;
+  }
+  isReady() {
+    return this.ready && this.pool !== null;
+  }
+  async init() {
+    if (!this.databaseUrl) {
+      this.ready = false;
+      return false;
+    }
+    if (!this.pool) {
+      this.pool = new Pool(buildPoolConfig(this.databaseUrl));
+      this.pool.on("error", (err) => {
+        console.error("[VWYF DB] Unexpected idle client error:", err.message);
+      });
+    }
+    await this.ensureSchema();
+    this.ready = true;
+    return true;
+  }
+  async ensureSchema() {
+    if (!this.pool) {
+      if (!this.databaseUrl) return;
+      this.pool = new Pool(buildPoolConfig(this.databaseUrl));
+    }
+    const client = await this.pool.connect();
+    try {
+      for (const sql of SCHEMA_STATEMENTS) {
+        await client.query(sql);
+      }
+    } finally {
+      client.release();
+    }
+  }
+  async ping() {
+    if (!this.databaseUrl) {
+      return { configured: false, connected: false, provider: "none" };
+    }
+    if (!this.pool) {
+      return {
+        configured: true,
+        connected: false,
+        provider: "neon-postgres",
+        error: "Pool not initialized"
+      };
+    }
+    const started = performance.now();
+    try {
+      await this.pool.query("SELECT 1");
+      return {
+        configured: true,
+        connected: true,
+        provider: "neon-postgres",
+        latencyMs: Math.round(performance.now() - started)
+      };
+    } catch (err) {
+      return {
+        configured: true,
+        connected: false,
+        provider: "neon-postgres",
+        error: err instanceof Error ? err.message : "Database ping failed"
+      };
+    }
+  }
+  async getServerVersion() {
+    if (!this.pool) return null;
+    const res = await this.pool.query("SELECT version()");
+    return res.rows[0]?.version ?? null;
+  }
+  async getPlayerProfile(clientId) {
+    if (!this.isReady() || !this.pool) return null;
+    const res = await this.pool.query(
+      `SELECT client_id, name, appearance, matches_played, wins, losses, aces, attacks, blocks, updated_at
+       FROM players
+       WHERE client_id = $1`,
+      [clientId]
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      clientId: row.client_id,
+      name: sanitizePlayerName(row.name),
+      appearance: sanitizeAppearance(row.appearance),
+      matchesPlayed: row.matches_played,
+      wins: row.wins,
+      losses: row.losses,
+      aces: row.aces,
+      attacks: row.attacks,
+      blocks: row.blocks,
+      updatedAt: row.updated_at.toISOString()
+    };
+  }
+  async upsertPlayerProfile(clientId, rawName, rawAppearance) {
+    if (!this.isReady() || !this.pool) return null;
+    const cleanName = sanitizePlayerName(rawName);
+    const hasAppearance = rawAppearance !== void 0 && rawAppearance !== null;
+    const cleanAppearance = hasAppearance ? sanitizeAppearance(rawAppearance) : null;
+    const res = await this.pool.query(
+      hasAppearance ? `INSERT INTO players (client_id, name, appearance, updated_at)
+           VALUES ($1, $2, $3::jsonb, NOW())
+           ON CONFLICT (client_id) DO UPDATE SET
+             name = EXCLUDED.name,
+             appearance = EXCLUDED.appearance,
+             updated_at = NOW()
+           RETURNING client_id, name, appearance, matches_played, wins, losses, aces, attacks, blocks, updated_at` : `INSERT INTO players (client_id, name, updated_at)
+           VALUES ($1, $2, NOW())
+           ON CONFLICT (client_id) DO UPDATE SET
+             name = EXCLUDED.name,
+             updated_at = NOW()
+           RETURNING client_id, name, appearance, matches_played, wins, losses, aces, attacks, blocks, updated_at`,
+      hasAppearance ? [clientId, cleanName, JSON.stringify(cleanAppearance)] : [clientId, cleanName]
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      clientId: row.client_id,
+      name: sanitizePlayerName(row.name),
+      appearance: sanitizeAppearance(row.appearance),
+      matchesPlayed: row.matches_played,
+      wins: row.wins,
+      losses: row.losses,
+      aces: row.aces,
+      attacks: row.attacks,
+      blocks: row.blocks,
+      updatedAt: row.updated_at.toISOString()
+    };
+  }
+  async recordOnlineMatch(input) {
+    if (!this.isReady() || !this.pool) return null;
+    const { roomCode, finalState, participants } = input;
+    const winnerTeam = finalState.winner ?? (finalState.setsWon.A >= finalState.setsWon.B ? "A" : "B");
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const insertRes = await client.query(
+        `INSERT INTO matches (
+          room_code, team_format, points_per_set, best_of,
+          winner_team, sets_a, sets_b, set_history, stats_a, stats_b, players
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb)
+        RETURNING id`,
+        [
+          roomCode.slice(0, 10),
+          finalState.config.teamFormat,
+          finalState.config.pointsPerSet,
+          finalState.config.bestOf,
+          winnerTeam,
+          finalState.setsWon.A,
+          finalState.setsWon.B,
+          JSON.stringify(finalState.setHistory),
+          JSON.stringify(finalState.stats.A),
+          JSON.stringify(finalState.stats.B),
+          JSON.stringify(participants)
+        ]
+      );
+      for (const p of participants) {
+        if (!p.clientId || p.isBot) continue;
+        const won = p.team === winnerTeam;
+        const teamStats = finalState.stats[p.team];
+        await client.query(
+          `INSERT INTO players (
+            client_id, name, matches_played, wins, losses, aces, attacks, blocks, updated_at
+          )
+          VALUES ($1, $2, 1, $3, $4, $5, $6, $7, NOW())
+          ON CONFLICT (client_id) DO UPDATE SET
+            name = EXCLUDED.name,
+            matches_played = players.matches_played + 1,
+            wins = players.wins + $3,
+            losses = players.losses + $4,
+            aces = players.aces + $5,
+            attacks = players.attacks + $6,
+            blocks = players.blocks + $7,
+            updated_at = NOW()`,
+          [
+            p.clientId,
+            sanitizePlayerName(p.name),
+            won ? 1 : 0,
+            won ? 0 : 1,
+            teamStats.aces,
+            teamStats.attacks,
+            teamStats.blocks
+          ]
+        );
+      }
+      await client.query("COMMIT");
+      return Number(insertRes.rows[0]?.id ?? 0) || null;
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {
+      });
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+  async getLeaderboard(limit = 20) {
+    if (!this.isReady() || !this.pool) return [];
+    const safeLimit = Math.max(1, Math.min(100, Math.round(limit)));
+    const res = await this.pool.query(
+      `SELECT client_id, name, matches_played, wins, losses, aces, attacks, blocks
+       FROM players
+       WHERE matches_played > 0
+       ORDER BY wins DESC, matches_played DESC, aces DESC, updated_at DESC
+       LIMIT $1`,
+      [safeLimit]
+    );
+    return res.rows.map((r) => ({
+      clientId: r.client_id,
+      name: sanitizePlayerName(r.name),
+      matchesPlayed: r.matches_played,
+      wins: r.wins,
+      losses: r.losses,
+      aces: r.aces,
+      attacks: r.attacks,
+      blocks: r.blocks
+    }));
+  }
+  async getRecentMatches(limit = 20) {
+    if (!this.isReady() || !this.pool) return [];
+    const safeLimit = Math.max(1, Math.min(50, Math.round(limit)));
+    const res = await this.pool.query(
+      `SELECT id, room_code, team_format, points_per_set, best_of,
+              winner_team, sets_a, sets_b, set_history, players, played_at
+       FROM matches
+       ORDER BY played_at DESC
+       LIMIT $1`,
+      [safeLimit]
+    );
+    return res.rows.map((r) => ({
+      id: Number(r.id),
+      roomCode: r.room_code,
+      teamFormat: r.team_format,
+      pointsPerSet: r.points_per_set,
+      bestOf: r.best_of,
+      winnerTeam: r.winner_team,
+      setsA: r.sets_a,
+      setsB: r.sets_b,
+      setHistory: Array.isArray(r.set_history) ? r.set_history : [],
+      players: Array.isArray(r.players) ? r.players : [],
+      playedAt: r.played_at.toISOString()
+    }));
+  }
+  async close() {
+    this.ready = false;
+    if (this.pool) {
+      const p = this.pool;
+      this.pool = null;
+      await p.end();
+    }
   }
 };
 
@@ -3957,11 +4328,13 @@ var Room = class {
   fixedDt = 1 / GAME_CONFIG.tickRate;
   snapshotIntervalSec = 1 / GAME_CONFIG.net.snapshotRateHz;
   onMemberRemoved;
-  constructor(code, hostSession, config, onMemberRemoved) {
+  onMatchEnded;
+  constructor(code, hostSession, config, onMemberRemoved, onMatchEnded) {
     this.code = code;
     this.hostId = hostSession.clientId;
     this.config = { ...config };
     this.onMemberRemoved = onMemberRemoved;
+    this.onMatchEnded = onMatchEnded;
     this.addClient(hostSession);
   }
   getConnectedCount() {
@@ -4338,10 +4711,41 @@ var Room = class {
       this.phase = "ended";
       this.rematchVotes.clear();
       this.stopMatchLoop();
+      const finalState = this.sim.state;
+      const participants = [];
+      for (const team of ["A", "B"]) {
+        for (let slotIndex = 0; slotIndex < this.config.teamFormat; slotIndex++) {
+          const member = this.findMemberAtSlot(team, slotIndex);
+          const playerId = this.getPlayerId(team, slotIndex);
+          if (member) {
+            participants.push({
+              clientId: member.clientId,
+              playerId,
+              name: member.name,
+              team,
+              isBot: false
+            });
+          } else {
+            const pState = finalState.players.find((p) => p.id === playerId);
+            participants.push({
+              clientId: null,
+              playerId,
+              name: pState?.name ?? "Bot",
+              team,
+              isBot: true
+            });
+          }
+        }
+      }
+      this.onMatchEnded?.({
+        roomCode: this.code,
+        finalState,
+        participants
+      });
       this.broadcast({
         t: "match_end",
         v: PROTOCOL_VERSION,
-        finalState: this.sim.state,
+        finalState,
         rematchVotes: []
       });
       this.broadcastRoomState();
@@ -4496,6 +4900,10 @@ var DEFAULT_ONLINE_CONFIG = {
 var RoomManager = class {
   rooms = /* @__PURE__ */ new Map();
   clientToRoom = /* @__PURE__ */ new Map();
+  onMatchEnded;
+  constructor(options) {
+    this.onMatchEnded = options?.onMatchEnded;
+  }
   generateRoomCode() {
     for (let attempt = 0; attempt < 200; attempt++) {
       let code = "";
@@ -4520,11 +4928,17 @@ var RoomManager = class {
   createRoom(session, config) {
     this.leaveCurrentRoom(session, true);
     const code = this.generateRoomCode();
-    const room = new Room(code, session, config, (removedClientId, removedCode) => {
-      if (this.clientToRoom.get(removedClientId) === removedCode) {
-        this.clientToRoom.delete(removedClientId);
-      }
-    });
+    const room = new Room(
+      code,
+      session,
+      config,
+      (removedClientId, removedCode) => {
+        if (this.clientToRoom.get(removedClientId) === removedCode) {
+          this.clientToRoom.delete(removedClientId);
+        }
+      },
+      this.onMatchEnded
+    );
     this.rooms.set(code, room);
     this.clientToRoom.set(session.clientId, code);
     return room;
@@ -4598,30 +5012,149 @@ var RoomManager = class {
 };
 
 // server/index.ts
-function createGameServer(options) {
+var MAX_HTTP_BODY_BYTES = 8192;
+var CLIENT_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > MAX_HTTP_BODY_BYTES) {
+        reject(new Error("PAYLOAD_TOO_LARGE"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      try {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        reject(new Error("INVALID_JSON"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+function sendJson(res, status, payload) {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(payload));
+}
+async function createGameServer(options) {
   const port = options?.port ?? Number(process.env.PORT ?? GAME_CONFIG.net.defaultServerPort);
   const host = options?.host ?? "0.0.0.0";
   const startedAt = Date.now();
-  const roomManager = new RoomManager();
+  const dbUrl = options?.disableDb ? null : options?.databaseUrl !== void 0 ? options.databaseUrl : process.env.DATABASE_URL ?? null;
+  const db = new DatabaseService(dbUrl);
+  if (db.isConfigured()) {
+    try {
+      await db.init();
+      console.log("[VWYF Server] Neon DB (PostgreSQL) conectado e schema verificado.");
+    } catch (err) {
+      console.error(
+        "[VWYF Server] Aviso: falha ao inicializar Neon DB (continuando sem persist\xEAncia):",
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+  const roomManager = new RoomManager({
+    onMatchEnded: (record) => {
+      if (!db.isReady()) return;
+      void db.recordOnlineMatch(record).catch((err) => {
+        console.error("[VWYF DB] Falha ao salvar partida:", err instanceof Error ? err.message : err);
+      });
+    }
+  });
   const sessions = /* @__PURE__ */ new Set();
   const activeClientIdToSession = /* @__PURE__ */ new Map();
   const httpServer = http.createServer((req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
-    if (req.url === "/health" || req.url === "/health/") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(
-        JSON.stringify({
+    res.setHeader("Access-Control-Allow-Methods", "GET, PUT, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    if (req.method === "OPTIONS") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    const parsedUrl = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+    const pathname = parsedUrl.pathname;
+    void (async () => {
+      if (req.method === "GET" && (pathname === "/health" || pathname === "/health/")) {
+        const dbHealth = await db.ping();
+        sendJson(res, 200, {
           status: "ok",
           protocolVersion: PROTOCOL_VERSION,
           rooms: roomManager.getRoomCount(),
           clients: sessions.size,
-          uptimeSec: Math.round((Date.now() - startedAt) / 1e3)
-        })
-      );
-      return;
-    }
-    res.writeHead(404, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: "Not found" }));
+          uptimeSec: Math.round((Date.now() - startedAt) / 1e3),
+          database: dbHealth
+        });
+        return;
+      }
+      if (pathname.startsWith("/api/profile/")) {
+        const clientId = decodeURIComponent(pathname.slice("/api/profile/".length));
+        if (!CLIENT_ID_RE.test(clientId)) {
+          sendJson(res, 400, { error: "clientId inv\xE1lido." });
+          return;
+        }
+        if (!db.isReady()) {
+          sendJson(res, 503, { error: "Banco de dados n\xE3o configurado ou indispon\xEDvel." });
+          return;
+        }
+        if (req.method === "GET") {
+          const profile = await db.getPlayerProfile(clientId);
+          if (!profile) {
+            sendJson(res, 404, { error: "Perfil n\xE3o encontrado." });
+            return;
+          }
+          sendJson(res, 200, { profile });
+          return;
+        }
+        if (req.method === "PUT") {
+          let body;
+          try {
+            body = await readJsonBody(req);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : "INVALID_JSON";
+            sendJson(res, msg === "PAYLOAD_TOO_LARGE" ? 413 : 400, { error: msg });
+            return;
+          }
+          if (!body || typeof body !== "object") {
+            sendJson(res, 400, { error: "Corpo JSON inv\xE1lido." });
+            return;
+          }
+          const payload = body;
+          const rawName = typeof payload.name === "string" ? payload.name : "Jogador";
+          const profile = await db.upsertPlayerProfile(
+            clientId,
+            rawName,
+            payload.appearance ?? void 0
+          );
+          sendJson(res, 200, { profile });
+          return;
+        }
+      }
+      if (req.method === "GET" && pathname === "/api/leaderboard") {
+        const limit = Number(parsedUrl.searchParams.get("limit") ?? 20);
+        const leaderboard = db.isReady() ? await db.getLeaderboard(Number.isFinite(limit) ? limit : 20) : [];
+        sendJson(res, 200, { databaseReady: db.isReady(), leaderboard });
+        return;
+      }
+      if (req.method === "GET" && pathname === "/api/matches/recent") {
+        const limit = Number(parsedUrl.searchParams.get("limit") ?? 20);
+        const matches = db.isReady() ? await db.getRecentMatches(Number.isFinite(limit) ? limit : 20) : [];
+        sendJson(res, 200, { databaseReady: db.isReady(), matches });
+        return;
+      }
+      sendJson(res, 404, { error: "Not found" });
+    })().catch((err) => {
+      console.error("[VWYF HTTP] Erro ao processar requisi\xE7\xE3o:", err);
+      if (!res.headersSent) {
+        sendJson(res, 500, { error: "Internal server error" });
+      }
+    });
   });
   const wss = new WebSocketServer({
     server: httpServer,
@@ -4655,6 +5188,11 @@ function createGameServer(options) {
         clientId: session.clientId,
         serverTime: Date.now()
       });
+      if (db.isReady()) {
+        void db.upsertPlayerProfile(session.clientId, sanitizedName).catch((err) => {
+          console.error("[VWYF DB] Falha ao registrar perfil:", err instanceof Error ? err.message : err);
+        });
+      }
       roomManager.tryReconnect(session);
       return;
     }
@@ -4822,6 +5360,7 @@ function createGameServer(options) {
         httpServer,
         wss,
         roomManager,
+        db,
         port: actualPort,
         close: () => new Promise((resClose) => {
           clearInterval(heartbeatTimer);
@@ -4834,7 +5373,9 @@ function createGameServer(options) {
           }
           sessions.clear();
           wss.close(() => {
-            httpServer.close(() => resClose());
+            httpServer.close(() => {
+              void db.close().finally(() => resClose());
+            });
           });
         })
       });
