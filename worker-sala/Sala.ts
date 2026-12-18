@@ -100,7 +100,7 @@ export interface SalaContextLike {
 }
 
 export interface SalaEnv {
-  SALA?: DurableObjectNamespace;
+  SALA?: unknown;
 }
 
 /**
@@ -175,7 +175,10 @@ export class Sala {
       return new Response('Expected WebSocket upgrade', { status: 426 });
     }
 
-    const pair = new WebSocketPair();
+    const PairCtor = (globalThis as unknown as {
+      WebSocketPair: new () => [WebSocket, WebSocket];
+    }).WebSocketPair;
+    const pair = new PairCtor();
     const clientWs = pair[0];
     const serverWs = pair[1];
 
@@ -191,7 +194,7 @@ export class Sala {
       // ignore in mock environments
     }
 
-    return new Response(null, { status: 101, webSocket: clientWs });
+    return new Response(null, { status: 101, webSocket: clientWs } as ResponseInit);
   }
 
   // --- WebSocket Hibernation Handlers ---
