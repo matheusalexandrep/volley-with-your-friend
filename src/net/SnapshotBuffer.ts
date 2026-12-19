@@ -45,10 +45,10 @@ export class SnapshotBuffer {
     GAME_CONFIG.net.maxBallExtrapSnapshots / GAME_CONFIG.net.snapshotRateHz;
 
   constructor(isDirectP2P = false) {
-    this.minInterpDelayMs = isDirectP2P ? 34 : 46;
-    this.maxInterpDelayMs = isDirectP2P ? 100 : Math.max(115, GAME_CONFIG.net.interpDelayMs);
+    this.minInterpDelayMs = isDirectP2P ? 28 : 46;
+    this.maxInterpDelayMs = isDirectP2P ? 95 : Math.max(115, GAME_CONFIG.net.interpDelayMs);
     this.initialIntervalMs = isDirectP2P ? 33 : 40;
-    this.initialDelayMs = isDirectP2P ? 40 : 58;
+    this.initialDelayMs = isDirectP2P ? 34 : 58;
     this.avgIntervalMs = this.initialIntervalMs;
     this.adaptiveDelayMs = this.initialDelayMs;
   }

@@ -74,20 +74,20 @@ var GAME_CONFIG = {
     diveReachBonus: 0.75,
     /** Touch cooldown to avoid double-triggering on a single press */
     touchActionCooldown: 0.22,
-    inputBufferSec: 0.14,
+    inputBufferSec: 0.22,
     /** Net separation so players cannot walk through the net */
     netClearanceZ: 0.52
   },
   /** Touch hitboxes & contextual parameters */
   touch: {
-    groundReach: 1.78,
-    airReach: 2.2,
-    diveReach: 2.45,
+    groundReach: 2.15,
+    airReach: 2.55,
+    diveReach: 2.85,
     minHeightGround: 0.05,
     // Allows low foot / kick saves (any body part legal)
-    maxHeightGround: 2.6,
-    minHeightAir: 1.4,
-    maxHeightAir: 4.3,
+    maxHeightGround: 2.85,
+    minHeightAir: 1.35,
+    maxHeightAir: 4.45,
     /** Block volume when jumping near the net */
     blockNetDist: 1.45,
     blockHalfWidth: 0.85,
@@ -96,8 +96,8 @@ var GAME_CONFIG = {
     blockDepth: 0.75,
     /** Timing window thresholds (normalized 0 = dead-center sweet spot, 1 = edge) */
     timing: {
-      perfectMaxError: 0.38,
-      goodMaxError: 0.74
+      perfectMaxError: 0.46,
+      goodMaxError: 0.84
     },
     /** Bump / receive tuning */
     bump: {
@@ -138,8 +138,8 @@ var GAME_CONFIG = {
     spike: {
       idealHeightOffset: 0.65,
       // Above player's feet + height
-      attackSphereRadius: 2.35,
-      attackNetZoneZ: 4,
+      attackSphereRadius: 2.65,
+      attackNetZoneZ: 4.15,
       // Near-net distance required for full spike
       spikePerfectWindow: 0.08,
       // seconds (±0.08s from ideal contact)
@@ -550,12 +550,21 @@ function sanitizePlayerName(raw) {
 function sanitizeChatText(raw) {
   return raw.replace(/\s+/g, " ").replace(/[\u0000-\u001F\u007F]/g, "").trim().slice(0, GAME_CONFIG.net.maxChatLength);
 }
+function r2(v) {
+  return Math.round(v * 100) / 100;
+}
+function r3(v) {
+  return Math.round(v * 1e3) / 1e3;
+}
+function roundVec3(v) {
+  return { x: r3(v.x), y: r3(v.y), z: r3(v.z) };
+}
 function extractMatchSnapshot(state) {
   return {
     tick: state.tick,
-    elapsedSec: state.elapsedSec,
+    elapsedSec: r2(state.elapsedSec),
     phase: state.phase,
-    phaseTimer: state.phaseTimer,
+    phaseTimer: r2(state.phaseTimer),
     teamSides: { A: state.teamSides.A, B: state.teamSides.B },
     score: { A: state.score.A, B: state.score.B },
     setsWon: { A: state.setsWon.A, B: state.setsWon.B },
@@ -563,21 +572,21 @@ function extractMatchSnapshot(state) {
     setHistory: state.setHistory.map((h) => ({ a: h.a, b: h.b })),
     servingTeam: state.servingTeam,
     activeServerId: state.activeServerId,
-    serveCharge: state.serveCharge,
+    serveCharge: r3(state.serveCharge),
     serveCharging: state.serveCharging,
     serveTossed: state.serveTossed,
-    serveAimTarget: { ...state.serveAimTarget },
+    serveAimTarget: roundVec3(state.serveAimTarget),
     serveTossCharging: state.serveTossCharging,
-    serveTossHeight: state.serveTossHeight,
-    serveTossTarget: { ...state.serveTossTarget },
-    serveClockRemaining: state.serveClockRemaining,
+    serveTossHeight: r3(state.serveTossHeight),
+    serveTossTarget: roundVec3(state.serveTossTarget),
+    serveClockRemaining: r2(state.serveClockRemaining),
     currentSideTeam: state.currentSideTeam,
     teamTouchCount: state.teamTouchCount,
     lastTouchPlayerId: state.lastTouchPlayerId,
     ball: {
-      position: { ...state.ball.position },
-      velocity: { ...state.ball.velocity },
-      spin: { ...state.ball.spin },
+      position: roundVec3(state.ball.position),
+      velocity: roundVec3(state.ball.velocity),
+      spin: roundVec3(state.ball.spin),
       inPlay: state.ball.inPlay,
       lastTouchedByTeam: state.ball.lastTouchedByTeam,
       lastTouchedByPlayerId: state.ball.lastTouchedByPlayerId,
@@ -592,35 +601,45 @@ function extractMatchSnapshot(state) {
       team: p.team,
       slotIndex: p.slotIndex,
       controller: p.controller,
-      position: { ...p.position },
-      velocity: { ...p.velocity },
-      facingYaw: p.facingYaw,
+      position: roundVec3(p.position),
+      velocity: roundVec3(p.velocity),
+      facingYaw: r3(p.facingYaw),
       isGrounded: p.isGrounded,
-      diveTimer: p.diveTimer,
-      diveRecoveryTimer: p.diveRecoveryTimer,
-      diveCooldownTimer: p.diveCooldownTimer,
-      diveDirX: p.diveDirX,
-      diveDirZ: p.diveDirZ,
-      touchCooldown: p.touchCooldown,
+      diveTimer: r3(p.diveTimer),
+      diveRecoveryTimer: r3(p.diveRecoveryTimer),
+      diveCooldownTimer: r2(p.diveCooldownTimer),
+      diveDirX: r2(p.diveDirX),
+      diveDirZ: r2(p.diveDirZ),
+      touchCooldown: r2(p.touchCooldown),
       setCharging: p.setCharging,
-      setCharge: p.setCharge,
-      setAimTarget: { ...p.setAimTarget },
+      setCharge: r3(p.setCharge),
+      setAimTarget: roundVec3(p.setAimTarget),
       lastAction: p.lastAction,
-      actionAnimTimer: p.actionAnimTimer,
+      actionAnimTimer: r3(p.actionAnimTimer),
       isBlocking: p.isBlocking,
       isFrontRow: p.isFrontRow,
       aiRole: p.aiRole,
       aiState: p.aiState,
-      aiTargetX: p.aiTargetX,
-      aiTargetZ: p.aiTargetZ
+      aiTargetX: r2(p.aiTargetX),
+      aiTargetZ: r2(p.aiTargetZ)
     })),
     stats: {
       A: { ...state.stats.A },
       B: { ...state.stats.B }
     },
-    spikeCharge: state.spikeCharge ? { ...state.spikeCharge, predictedLanding: { ...state.spikeCharge.predictedLanding } } : null,
-    postSpikeSlowMoTimer: state.postSpikeSlowMoTimer,
-    incomingSpikeTarget: state.incomingSpikeTarget ? { ...state.incomingSpikeTarget, landingPos: { ...state.incomingSpikeTarget.landingPos } } : null,
+    spikeCharge: state.spikeCharge ? {
+      ...state.spikeCharge,
+      power: r3(state.spikeCharge.power),
+      realElapsedSec: r3(state.spikeCharge.realElapsedSec),
+      durationSec: r2(state.spikeCharge.durationSec),
+      timingOffsetSec: r3(state.spikeCharge.timingOffsetSec),
+      predictedLanding: roundVec3(state.spikeCharge.predictedLanding)
+    } : null,
+    postSpikeSlowMoTimer: r2(state.postSpikeSlowMoTimer),
+    incomingSpikeTarget: state.incomingSpikeTarget ? {
+      ...state.incomingSpikeTarget,
+      landingPos: roundVec3(state.incomingSpikeTarget.landingPos)
+    } : null,
     winner: state.winner
   };
 }
@@ -2046,7 +2065,7 @@ function evaluateSpikeContact(player, playerSide, ball) {
   const apexOffsetSec = player.velocity.y / GAME_CONFIG.player.gravity;
   const heightOffsetSec = (ball.position.y - handPos.y) / 7.2;
   const horizOffsetSec = distXZ(ball.position, handPos) / 11.5;
-  const absOffset = Math.hypot(apexOffsetSec * 0.62, heightOffsetSec * 0.85, horizOffsetSec * 0.78);
+  const absOffset = Math.hypot(apexOffsetSec * 0.48, heightOffsetSec * 0.72, horizOffsetSec * 0.6);
   const dominantSign = Math.abs(apexOffsetSec) >= Math.abs(heightOffsetSec) ? apexOffsetSec >= 0 ? 1 : -1 : heightOffsetSec >= 0 ? 1 : -1;
   const timingOffsetSec = dominantSign * absOffset;
   let grade = "bad";
@@ -2151,26 +2170,26 @@ function finalizeSpikeLaunch(ballPos, velocity, spin, goldBonus) {
 }
 function chooseBotSpikeParams(difficulty, aimDepth, tick, slotIndex) {
   const r1 = (deterministicJitter(tick * 2.1 + slotIndex * 11.3) + 1) * 0.5;
-  const r2 = (deterministicJitter(tick * 3.7 + slotIndex * 5.9 + 19) + 1) * 0.5;
+  const r22 = (deterministicJitter(tick * 3.7 + slotIndex * 5.9 + 19) + 1) * 0.5;
   const depthNorm = clamp((aimDepth + 1) * 0.5, 0, 1);
   if (difficulty === "easy") {
     const grade2 = r1 < 0.48 ? "bad" : r1 < 0.85 ? "good" : "perfect";
-    const power = r2 < 0.4 ? 0.2 + r2 * 0.4 : 0.72 + (r2 - 0.4) * 0.46;
+    const power = r22 < 0.4 ? 0.2 + r22 * 0.4 : 0.72 + (r22 - 0.4) * 0.46;
     return { grade: grade2, power: clamp(power, 0.15, 1) };
   }
   if (difficulty === "medium") {
     const grade2 = r1 < 0.22 ? "bad" : r1 < 0.68 ? "good" : "perfect";
     const safeMax = lerp(0.92, 0.78, depthNorm);
-    const power = clamp(0.55 + r2 * (safeMax - 0.42), 0.45, 0.94);
+    const power = clamp(0.55 + r22 * (safeMax - 0.42), 0.45, 0.94);
     return { grade: grade2, power };
   }
   const grade = r1 < 0.06 ? "bad" : r1 < 0.32 ? "good" : "perfect";
   if (grade === "perfect" && depthNorm <= 0.82) {
-    const power = 0.76 + r2 * 0.13;
+    const power = 0.76 + r22 * 0.13;
     return { grade, power };
   }
   const safePower = lerp(0.9, 0.68, depthNorm);
-  return { grade, power: clamp(safePower + (r2 - 0.5) * 0.12, 0.52, 0.93) };
+  return { grade, power: clamp(safePower + (r22 - 0.5) * 0.12, 0.52, 0.93) };
 }
 function computeServeTossVelocity(startPos, targetPos, heightLevel) {
   const srv = GAME_CONFIG.serve;
@@ -2285,6 +2304,8 @@ var MatchSim = class {
   serveTimeoutTimer = 0;
   /** Server's Z coordinate at the exact tick their feet left the sand for a jump serve (foot-fault check) */
   serverTakeoffZ = null;
+  /** Short deterministic ball history (last 7 ticks ≈ 116 ms) for remote online lag-compensated hit registration */
+  ballHistory = [];
   constructor(config) {
     this.state = this.createInitialState(config);
     this.positionPlayersForServe();
@@ -2553,6 +2574,7 @@ var MatchSim = class {
     s.serveTossUsed = false;
     s.firstTouchHardDefenseWindow = 0;
     this.serverTakeoffZ = null;
+    this.ballHistory = [];
     s.spikeCharge = null;
     s.postSpikeSlowMoTimer = 0;
     s.incomingSpikeTarget = null;
@@ -2846,15 +2868,18 @@ var MatchSim = class {
       y: 0.04,
       z: oppSide * (1.8 + depthNorm * (maxDepthZ - 1.8))
     };
+    this.recordBallHistory();
     const stepRes = stepBallKinematics(s.ball.position, s.ball.velocity, dt);
     s.ball.prediction = predictBallLanding(s.ball);
     server.secondaryBufferTimer = 0;
     const wantsHit = (inp.primaryAction || server.primaryBufferTimer > 0) && server.touchCooldown <= 0;
     if (wantsHit) {
       if (!server.isGrounded) {
-        const evalRes = evaluateSpikeContact(server, srvSide, s.ball);
+        const { evalRes, contactPos } = this.evaluateSpikeWithLagComp(server, srvSide);
         if (!evalRes.inRange) {
-          if (inp.primaryAction) {
+          const handPos = getSpikeHandPosition(server, srvSide);
+          const farWhiff = distVec3(s.ball.position, handPos) > GAME_CONFIG.touch.spike.attackSphereRadius + 1.4;
+          if (inp.primaryAction && farWhiff) {
             server.lastAction = "spike";
             server.actionAnimTimer = 0.36;
             server.touchCooldown = 0.24;
@@ -2868,6 +2893,9 @@ var MatchSim = class {
             });
           }
         } else {
+          if (contactPos) {
+            s.ball.position = { ...contactPos };
+          }
           const takeoffZMag = this.serverTakeoffZ !== null ? Math.abs(this.serverTakeoffZ) : Math.abs(server.position.z);
           if (takeoffZMag <= court.halfLength + GAME_CONFIG.rules.baselineFootFaultMargin) {
             const opp = getOpponentTeam(server.team);
@@ -3029,6 +3057,8 @@ var MatchSim = class {
       s.firstTouchHardDefenseWindow = Math.max(0, s.firstTouchHardDefenseWindow - dt);
     }
     const ballDt = s.postSpikeSlowMoTimer > 0 ? dt * GAME_CONFIG.touch.spike.postSpikeSlowMoTimeScale : dt;
+    const prevBallPos = { ...s.ball.position };
+    this.recordBallHistory();
     const incomingBallSpeed = lengthVec3(s.ball.velocity);
     const stepRes = stepBallKinematics(s.ball.position, s.ball.velocity, ballDt);
     if (stepRes.hitNet) {
@@ -3076,13 +3106,35 @@ var MatchSim = class {
       }
     }
     if (stepRes.hitGround) {
-      events.push({
-        type: "ground_bounce",
-        position: { ...s.ball.position },
-        intensity: clamp(Math.abs(s.ball.velocity.y) / 10, 0.2, 1)
-      });
-      this.resolveGroundPoint(events);
-      return;
+      let savedOffSand = false;
+      const skimY = Math.max(GAME_CONFIG.ball.radius + 0.04, Math.min(0.6, prevBallPos.y));
+      for (const p of s.players) {
+        const side = s.teamSides[p.team];
+        if (prevBallPos.z * side < -0.25) continue;
+        if (p.touchCooldown > 0) continue;
+        const inp = inputs.get(p.id) ?? createEmptyInput();
+        const activeSwing = p.primaryBufferTimer > 0 || p.secondaryBufferTimer > 0 || p.diveTimer > 0;
+        if (!activeSwing) continue;
+        const reach = p.diveTimer > 0 ? GAME_CONFIG.touch.diveReach : GAME_CONFIG.touch.groundReach;
+        if (distXZ(p.position, prevBallPos) <= reach) {
+          s.ball.position.x = prevBallPos.x;
+          s.ball.position.y = skimY;
+          s.ball.position.z = prevBallPos.z;
+          s.ball.velocity.y = Math.max(s.ball.velocity.y, -2);
+          savedOffSand = true;
+          void inp;
+          break;
+        }
+      }
+      if (!savedOffSand) {
+        events.push({
+          type: "ground_bounce",
+          position: { ...s.ball.position },
+          intensity: clamp(Math.abs(s.ball.velocity.y) / 10, 0.2, 1)
+        });
+        this.resolveGroundPoint(events);
+        return;
+      }
     }
     for (const p of s.players) {
       const inp = inputs.get(p.id) ?? createEmptyInput();
@@ -3231,9 +3283,11 @@ var MatchSim = class {
       const spikeCfg2 = GAME_CONFIG.touch.spike;
       const wantsAirSpike = !p.isGrounded && Math.abs(p.position.z) <= spikeCfg2.attackNetZoneZ && p.touchCooldown <= 0 && (inp.primaryAction || p.primaryBufferTimer > 0) && !inp.secondaryAction && p.secondaryBufferTimer <= 0;
       if (wantsAirSpike) {
-        const evalRes = evaluateSpikeContact(p, side, s.ball);
+        const { evalRes, contactPos } = this.evaluateSpikeWithLagComp(p, side);
         if (!evalRes.inRange) {
-          if (inp.primaryAction) {
+          const handPos = getSpikeHandPosition(p, side);
+          const farWhiff = distVec3(s.ball.position, handPos) > spikeCfg2.attackSphereRadius + 1.4;
+          if (inp.primaryAction && farWhiff) {
             p.lastAction = "spike";
             p.actionAnimTimer = 0.34;
             p.touchCooldown = 0.24;
@@ -3257,6 +3311,9 @@ var MatchSim = class {
             });
           }
           continue;
+        }
+        if (contactPos) {
+          s.ball.position = { ...contactPos };
         }
         if (s.ball.isServeBall && s.ball.crossedNetSinceServe && p.team !== s.ball.lastTouchedByTeam && Math.abs(p.position.z) <= court.attackZoneZ && s.ball.position.y - GAME_CONFIG.ball.radius > court.netHeight) {
           const opp = getOpponentTeam(p.team);
@@ -3377,18 +3434,17 @@ var MatchSim = class {
       }
       const teammates = s.players.filter((m) => m.team === p.team);
       const teamTouchesSoFar = s.currentSideTeam === p.team ? s.teamTouchCount : 0;
-      const outcome = tryPlayerTouch(
+      const { outcome, contactPos: touchContactPos } = this.tryPlayerTouchWithLagComp(
         p,
         inp,
         side,
-        s.ball,
         teammates,
-        teamTouchesSoFar,
-        s.config.teamFormat,
-        s.tick,
-        false
+        teamTouchesSoFar
       );
       if (outcome) {
+        if (touchContactPos) {
+          s.ball.position = { ...touchContactPos };
+        }
         regularCandidates.push({ player: p, outcome, side });
       }
     }
@@ -3914,6 +3970,113 @@ var MatchSim = class {
       s.teamSides.B = oldA;
     }
     s.servingTeam = s.currentSet % 2 === 1 ? "A" : "B";
+  }
+  /** Records ball kinematics into a short 7-tick (~116 ms) ring buffer for remote online lag compensation */
+  recordBallHistory() {
+    const s = this.state;
+    const touchEpoch = s.lastTouchEvent?.tick ?? 0;
+    this.ballHistory.push({
+      tick: s.tick,
+      touchEpoch,
+      pos: { ...s.ball.position },
+      vel: { ...s.ball.velocity }
+    });
+    if (this.ballHistory.length > 7) {
+      this.ballHistory.shift();
+    }
+  }
+  /**
+   * Evaluates airborne spike contact with deterministic ~116 ms ball-history lag compensation
+   * for online `remote` players (compensating for ~50-60 ms ping + client interpolation delay).
+   */
+  evaluateSpikeWithLagComp(player, side) {
+    const s = this.state;
+    let bestEval = evaluateSpikeContact(player, side, s.ball);
+    let bestPos = null;
+    if (player.controller !== "remote") {
+      return { evalRes: bestEval, contactPos: null };
+    }
+    if (bestEval.inRange && bestEval.grade === "perfect") {
+      return { evalRes: bestEval, contactPos: null };
+    }
+    const touchEpoch = s.lastTouchEvent?.tick ?? 0;
+    const rank = (g) => g === "perfect" ? 3 : g === "good" ? 2 : g === "bad" ? 1 : 0;
+    for (let i = this.ballHistory.length - 1; i >= 0; i--) {
+      const hist = this.ballHistory[i];
+      if (hist.touchEpoch !== touchEpoch) break;
+      if (hist.pos.z * side < -0.35) continue;
+      const candBall = {
+        ...s.ball,
+        position: hist.pos,
+        velocity: hist.vel
+      };
+      const candEval = evaluateSpikeContact(player, side, candBall);
+      if (!candEval.inRange) continue;
+      const isBetter = !bestEval.inRange || rank(candEval.grade) > rank(bestEval.grade) || rank(candEval.grade) === rank(bestEval.grade) && candEval.errorRatio < bestEval.errorRatio;
+      if (isBetter) {
+        bestEval = candEval;
+        bestPos = hist.pos;
+        if (bestEval.grade === "perfect") break;
+      }
+    }
+    return { evalRes: bestEval, contactPos: bestPos };
+  }
+  /**
+   * Evaluates ground/air/dive touch with deterministic ~116 ms ball-history lag compensation
+   * for online `remote` players so shots that look hittable at 50-60 ms ping register cleanly.
+   */
+  tryPlayerTouchWithLagComp(player, input, side, teammates, teamTouchesSoFar) {
+    const s = this.state;
+    const liveOutcome = tryPlayerTouch(
+      player,
+      input,
+      side,
+      s.ball,
+      teammates,
+      teamTouchesSoFar,
+      s.config.teamFormat,
+      s.tick,
+      false
+    );
+    if (player.controller !== "remote") {
+      return { outcome: liveOutcome, contactPos: null };
+    }
+    if (liveOutcome && liveOutcome.grade === "perfect") {
+      return { outcome: liveOutcome, contactPos: null };
+    }
+    const touchEpoch = s.lastTouchEvent?.tick ?? 0;
+    const rank = (g) => g === "perfect" ? 3 : g === "good" ? 2 : 1;
+    let bestOutcome = liveOutcome;
+    let bestPos = null;
+    for (let i = this.ballHistory.length - 1; i >= 0; i--) {
+      const hist = this.ballHistory[i];
+      if (hist.touchEpoch !== touchEpoch) break;
+      if (hist.pos.z * side < -0.35) continue;
+      const candBall = {
+        ...s.ball,
+        position: hist.pos,
+        velocity: hist.vel
+      };
+      const cand = tryPlayerTouch(
+        player,
+        input,
+        side,
+        candBall,
+        teammates,
+        teamTouchesSoFar,
+        s.config.teamFormat,
+        s.tick,
+        false
+      );
+      if (!cand) continue;
+      const isBetter = !bestOutcome || rank(cand.grade) > rank(bestOutcome.grade) || rank(cand.grade) === rank(bestOutcome.grade) && cand.errorRatio < bestOutcome.errorRatio;
+      if (isBetter) {
+        bestOutcome = cand;
+        bestPos = hist.pos;
+        if (bestOutcome.grade === "perfect") break;
+      }
+    }
+    return { outcome: bestOutcome, contactPos: bestPos };
   }
 };
 
@@ -4533,7 +4696,6 @@ var Room = class {
     }
     member.team = team;
     member.slotIndex = slotIndex;
-    member.ready = false;
     this.broadcastRoomState();
     return { ok: true };
   }
@@ -4562,10 +4724,13 @@ var Room = class {
         message: `H\xE1 ${this.members.size} jogadores na sala; escolha um formato maior.`
       };
     }
+    const prevFormat = this.config.teamFormat;
     this.config = { ...newConfig };
+    if (this.config.teamFormat > prevFormat && this.members.size < this.config.teamFormat * 2) {
+      this.config.fillWithBots = true;
+    }
     const displaced = [];
     for (const m of this.members.values()) {
-      m.ready = false;
       if (m.slotIndex >= this.config.teamFormat) {
         displaced.push(m);
       }
@@ -4587,11 +4752,16 @@ var Room = class {
     if (clientId !== this.hostId) {
       return { ok: false, code: "NOT_HOST", message: "Apenas o host pode iniciar a partida." };
     }
+    const hostMember = this.members.get(clientId);
+    if (hostMember) {
+      hostMember.ready = true;
+    }
     const connectedMembers = Array.from(this.members.values()).filter((m) => m.connected);
     if (connectedMembers.length === 0) {
       return { ok: false, code: "NO_PLAYERS", message: "Sem jogadores conectados." };
     }
-    if (!connectedMembers.every((m) => m.ready)) {
+    const notReady = connectedMembers.filter((m) => m.clientId !== this.hostId && !m.ready);
+    if (notReady.length > 0) {
       return {
         ok: false,
         code: "NOT_ALL_READY",
@@ -4603,7 +4773,7 @@ var Room = class {
       return {
         ok: false,
         code: "SLOTS_OPEN",
-        message: 'Ative "Preencher com Bots" ou aguarde todos os slots serem preenchidos.'
+        message: 'Ative "\u{1F916} +Bots" ou aguarde todos os slots serem preenchidos.'
       };
     }
     this.beginAuthoritativeMatch();

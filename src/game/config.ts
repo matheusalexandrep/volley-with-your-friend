@@ -62,20 +62,20 @@ export const GAME_CONFIG = {
     diveReachBonus: 0.75,
     /** Touch cooldown to avoid double-triggering on a single press */
     touchActionCooldown: 0.22,
-    inputBufferSec: 0.14,
+    inputBufferSec: 0.22,
     /** Net separation so players cannot walk through the net */
     netClearanceZ: 0.52,
   },
 
   /** Touch hitboxes & contextual parameters */
   touch: {
-    groundReach: 1.78,
-    airReach: 2.2,
-    diveReach: 2.45,
+    groundReach: 2.15,
+    airReach: 2.55,
+    diveReach: 2.85,
     minHeightGround: 0.05, // Allows low foot / kick saves (any body part legal)
-    maxHeightGround: 2.6,
-    minHeightAir: 1.4,
-    maxHeightAir: 4.3,
+    maxHeightGround: 2.85,
+    minHeightAir: 1.35,
+    maxHeightAir: 4.45,
     /** Block volume when jumping near the net */
     blockNetDist: 1.45,
     blockHalfWidth: 0.85,
@@ -84,8 +84,8 @@ export const GAME_CONFIG = {
     blockDepth: 0.75,
     /** Timing window thresholds (normalized 0 = dead-center sweet spot, 1 = edge) */
     timing: {
-      perfectMaxError: 0.38,
-      goodMaxError: 0.74,
+      perfectMaxError: 0.46,
+      goodMaxError: 0.84,
     },
     /** Bump / receive tuning */
     bump: {
@@ -119,8 +119,8 @@ export const GAME_CONFIG = {
     /** Spike / attack tuning (2-stage Just Volleyball style: Timing -> Slow-Mo + Power Bar) */
     spike: {
       idealHeightOffset: 0.65, // Above player's feet + height
-      attackSphereRadius: 2.35,
-      attackNetZoneZ: 4.0,     // Near-net distance required for full spike
+      attackSphereRadius: 2.65,
+      attackNetZoneZ: 4.15,     // Near-net distance required for full spike
       spikePerfectWindow: 0.08,     // seconds (±0.08s from ideal contact)
       spikeGoodWindow: 0.15,        // seconds (±0.15s from ideal contact)
       spikeSlowMoDuration: 1.0,     // real seconds during slow-mo power bar

@@ -208,4 +208,84 @@ describe('2-Stage Spike Mechanics (Timing + Slow-Mo + Power Bar)', () => {
     expect(bs.postSpikeSlowMoTimer).toBeCloseTo(GAME_CONFIG.touch.spike.postSpikeSlowMoDuration, 2);
     expect(botEvents.some((e) => e.type === 'touch' && e.touch?.touchType === 'spike')).toBe(true);
   });
+
+  it('buffers slightly early spike clicks when the ball is approaching instead of immediate MISS', () => {
+    const sim = makeSim(true);
+    const s = sim.state;
+    const p = s.players.find((pl) => pl.id === 'A-0')!;
+
+    s.phase = 'rally';
+    s.currentSideTeam = 'A';
+    s.teamTouchCount = 2;
+    s.lastTouchPlayerId = 'A-1';
+
+    p.position = { x: 0, y: 1.25, z: 1.5 };
+    p.velocity = { x: 0, y: 0.4, z: 0 };
+    p.isGrounded = false;
+    p.touchCooldown = 0;
+
+    // Place ball ~3.2m away moving fast toward hand (outside 2.65m sphere on tick 1, enters sphere on tick 2-3!)
+    const handPos = getSpikeHandPosition(p, 1);
+    s.ball.inPlay = true;
+    s.ball.position = { x: handPos.x, y: handPos.y + 0.2, z: handPos.z + 3.2 };
+    s.ball.velocity = { x: 0, y: 0.4, z: -20.0 };
+
+    // Click slightly early -> should NOT emit MISS; buffer stays alive and connects a few ticks later!
+    const clickInp = createEmptyInput();
+    clickInp.primaryAction = true;
+    clickInp.primaryHeld = true;
+    const ev1 = sim.step(new Map([['A-0', clickInp]]), 1 / 60, 1 / 60);
+    expect(ev1.some((e) => e.type === 'spike_miss')).toBe(false);
+    expect(p.primaryBufferTimer).toBeGreaterThan(0);
+
+    let connected = false;
+    const holdInp = createEmptyInput();
+    holdInp.primaryHeld = true;
+    for (let i = 0; i < 10; i++) {
+      const ev = sim.step(new Map([['A-0', holdInp]]), 1 / 60, 1 / 60);
+      if (s.spikeCharge !== null || ev.some((e) => e.type === 'touch')) {
+        connected = true;
+        break;
+      }
+    }
+    expect(connected).toBe(true);
+  });
+
+  it('uses ~116ms ball-history lag compensation so remote online players connect cleanly at 50-60ms ping', () => {
+    const sim = makeSim(true);
+    const s = sim.state;
+    const p = s.players.find((pl) => pl.id === 'A-0')!;
+    p.controller = 'remote';
+
+    s.phase = 'rally';
+    s.currentSideTeam = 'A';
+    s.teamTouchCount = 0;
+    s.lastTouchPlayerId = null;
+
+    p.position = { x: 0, y: 0, z: 5.0 };
+    p.velocity = { x: 0, y: 0, z: 0 };
+    p.isGrounded = true;
+    p.touchCooldown = 0;
+
+    // Fast incoming serve passes right through player at tick 1, then flies 2.8m past by tick 5 (~83ms later)
+    s.ball.inPlay = true;
+    s.ball.position = { x: 0, y: 1.35, z: 5.0 };
+    s.ball.velocity = { x: 0, y: -1.5, z: 26.0 };
+
+    const idle = createEmptyInput();
+    for (let i = 0; i < 4; i++) {
+      sim.step(new Map([['A-0', idle]]), 1 / 60, 1 / 60);
+    }
+    // Live ball is now past groundReach (z > 6.7m -> wait, ~1.7m+ further -> advance 2 more ticks so it's 2.6m past!)
+    for (let i = 0; i < 2; i++) {
+      sim.step(new Map([['A-0', idle]]), 1 / 60, 1 / 60);
+    }
+    expect(Math.abs(s.ball.position.z - p.position.z)).toBeGreaterThan(GAME_CONFIG.touch.groundReach);
+
+    // Remote player's click arrives 6 ticks (~100ms) after the ball passed -> lag compensation registers the hit!
+    const clickInp = createEmptyInput();
+    clickInp.primaryAction = true;
+    const ev = sim.step(new Map([['A-0', clickInp]]), 1 / 60, 1 / 60);
+    expect(ev.some((e) => e.type === 'touch' && e.touch?.playerId === 'A-0')).toBe(true);
+  });
 });

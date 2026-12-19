@@ -804,7 +804,7 @@ export function evaluateSpikeContact(
   const heightOffsetSec = (ball.position.y - handPos.y) / 7.2;
   const horizOffsetSec = distXZ(ball.position, handPos) / 11.5;
 
-  const absOffset = Math.hypot(apexOffsetSec * 0.62, heightOffsetSec * 0.85, horizOffsetSec * 0.78);
+  const absOffset = Math.hypot(apexOffsetSec * 0.48, heightOffsetSec * 0.72, horizOffsetSec * 0.60);
   const dominantSign =
     Math.abs(apexOffsetSec) >= Math.abs(heightOffsetSec)
       ? apexOffsetSec >= 0

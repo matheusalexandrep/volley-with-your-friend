@@ -21,7 +21,7 @@ import {
   predictBallLanding,
   stepBallKinematics,
 } from './BallPhysics';
-import { clamp, distXZ, lengthVec3, vec3 } from './math';
+import { clamp, distVec3, distXZ, lengthVec3, vec3 } from './math';
 import { stepPlayer } from './PlayerSim';
 import {
   checkAssistedHit,
@@ -38,6 +38,7 @@ import {
   isFrontRowSlot,
   tryBlockTouch,
   tryPlayerTouch,
+  type SpikeContactEval,
   type TouchOutcome,
 } from './TouchSystem';
 
@@ -83,6 +84,13 @@ export class MatchSim {
   private serveTimeoutTimer = 0;
   /** Server's Z coordinate at the exact tick their feet left the sand for a jump serve (foot-fault check) */
   private serverTakeoffZ: number | null = null;
+  /** Short deterministic ball history (last 7 ticks ≈ 116 ms) for remote online lag-compensated hit registration */
+  private ballHistory: Array<{
+    tick: number;
+    touchEpoch: number;
+    pos: { x: number; y: number; z: number };
+    vel: { x: number; y: number; z: number };
+  }> = [];
 
   constructor(config: MatchConfig) {
     this.state = this.createInitialState(config);
@@ -383,6 +391,7 @@ export class MatchSim {
     s.serveTossUsed = false;
     s.firstTouchHardDefenseWindow = 0;
     this.serverTakeoffZ = null;
+    this.ballHistory = [];
     s.spikeCharge = null;
     s.postSpikeSlowMoTimer = 0;
     s.incomingSpikeTarget = null;
@@ -737,6 +746,7 @@ export class MatchSim {
       z: oppSide * (1.8 + depthNorm * (maxDepthZ - 1.8)),
     };
 
+    this.recordBallHistory();
     const stepRes = stepBallKinematics(s.ball.position, s.ball.velocity, dt);
     s.ball.prediction = predictBallLanding(s.ball);
 
@@ -747,9 +757,12 @@ export class MatchSim {
     if (wantsHit) {
       if (!server.isGrounded) {
         // High-power Serve Spike in midair! Power scales with toss height + positioning + contact timing.
-        const evalRes = evaluateSpikeContact(server, srvSide, s.ball);
+        const { evalRes, contactPos } = this.evaluateSpikeWithLagComp(server, srvSide);
         if (!evalRes.inRange) {
-          if (inp.primaryAction) {
+          const handPos = getSpikeHandPosition(server, srvSide);
+          const farWhiff =
+            distVec3(s.ball.position, handPos) > GAME_CONFIG.touch.spike.attackSphereRadius + 1.4;
+          if (inp.primaryAction && farWhiff) {
             server.lastAction = 'spike';
             server.actionAnimTimer = 0.36;
             server.touchCooldown = 0.24;
@@ -763,6 +776,9 @@ export class MatchSim {
             });
           }
         } else {
+          if (contactPos) {
+            s.ball.position = { ...contactPos };
+          }
           // Rule 5 (Foot Fault): takeoff before striking must be strictly behind the baseline
           // (landing inside the court AFTER striking is completely legal!)
           const takeoffZMag =
@@ -957,6 +973,8 @@ export class MatchSim {
       s.postSpikeSlowMoTimer > 0
         ? dt * GAME_CONFIG.touch.spike.postSpikeSlowMoTimeScale
         : dt;
+    const prevBallPos = { ...s.ball.position };
+    this.recordBallHistory();
     const incomingBallSpeed = lengthVec3(s.ball.velocity);
     const stepRes = stepBallKinematics(s.ball.position, s.ball.velocity, ballDt);
 
@@ -1025,15 +1043,39 @@ export class MatchSim {
       }
     }
 
-    // 1. Check ground contact -> Point ends!
+    // 1. Check ground contact — allow last-millisecond sand-skim saves if a player ALREADY swung/dived in reach!
     if (stepRes.hitGround) {
-      events.push({
-        type: 'ground_bounce',
-        position: { ...s.ball.position },
-        intensity: clamp(Math.abs(s.ball.velocity.y) / 10, 0.2, 1),
-      });
-      this.resolveGroundPoint(events);
-      return;
+      let savedOffSand = false;
+      const skimY = Math.max(GAME_CONFIG.ball.radius + 0.04, Math.min(0.6, prevBallPos.y));
+      for (const p of s.players) {
+        const side = s.teamSides[p.team];
+        if (prevBallPos.z * side < -0.25) continue;
+        if (p.touchCooldown > 0) continue;
+        const inp = inputs.get(p.id) ?? createEmptyInput();
+        const activeSwing =
+          p.primaryBufferTimer > 0 || p.secondaryBufferTimer > 0 || p.diveTimer > 0;
+        if (!activeSwing) continue;
+        const reach = p.diveTimer > 0 ? GAME_CONFIG.touch.diveReach : GAME_CONFIG.touch.groundReach;
+        if (distXZ(p.position, prevBallPos) <= reach) {
+          // Lift ball just above sand so the regular touch resolution handles the save cleanly!
+          s.ball.position.x = prevBallPos.x;
+          s.ball.position.y = skimY;
+          s.ball.position.z = prevBallPos.z;
+          s.ball.velocity.y = Math.max(s.ball.velocity.y, -2.0);
+          savedOffSand = true;
+          void inp;
+          break;
+        }
+      }
+      if (!savedOffSand) {
+        events.push({
+          type: 'ground_bounce',
+          position: { ...s.ball.position },
+          intensity: clamp(Math.abs(s.ball.velocity.y) / 10, 0.2, 1),
+        });
+        this.resolveGroundPoint(events);
+        return;
+      }
     }
 
     // Rule 4 (Bola carregada / retida): holding primary/secondary continuously while ball sits inside hands
@@ -1238,10 +1280,13 @@ export class MatchSim {
         p.secondaryBufferTimer <= 0;
 
       if (wantsAirSpike) {
-        const evalRes = evaluateSpikeContact(p, side, s.ball);
+        const { evalRes, contactPos } = this.evaluateSpikeWithLagComp(p, side);
         if (!evalRes.inRange) {
-          // Only trigger a whiff/MISS animation on a fresh click (not lingering buffer ticks)
-          if (inp.primaryAction) {
+          // Only trigger an immediate whiff/MISS if the ball is genuinely far from the hand;
+          // if the ball is close and approaching, keep primaryBufferTimer alive so the click connects!
+          const handPos = getSpikeHandPosition(p, side);
+          const farWhiff = distVec3(s.ball.position, handPos) > spikeCfg.attackSphereRadius + 1.4;
+          if (inp.primaryAction && farWhiff) {
             p.lastAction = 'spike';
             p.actionAnimTimer = 0.34;
             p.touchCooldown = 0.24;
@@ -1265,6 +1310,9 @@ export class MatchSim {
             });
           }
           continue;
+        }
+        if (contactPos) {
+          s.ball.position = { ...contactPos };
         }
 
         // Rule 6 (Proibido atacar saque adversário na zona de frente inteiramente acima da rede)
@@ -1423,19 +1471,18 @@ export class MatchSim {
       const teammates = s.players.filter((m) => m.team === p.team);
       const teamTouchesSoFar = s.currentSideTeam === p.team ? s.teamTouchCount : 0;
 
-      const outcome = tryPlayerTouch(
+      const { outcome, contactPos: touchContactPos } = this.tryPlayerTouchWithLagComp(
         p,
         inp,
         side,
-        s.ball,
         teammates,
-        teamTouchesSoFar,
-        s.config.teamFormat,
-        s.tick,
-        false
+        teamTouchesSoFar
       );
 
       if (outcome) {
+        if (touchContactPos) {
+          s.ball.position = { ...touchContactPos };
+        }
         regularCandidates.push({ player: p, outcome, side });
       }
     }
@@ -2101,5 +2148,143 @@ export class MatchSim {
     }
     // Alternate first server each set
     s.servingTeam = s.currentSet % 2 === 1 ? 'A' : 'B';
+  }
+
+  /** Records ball kinematics into a short 7-tick (~116 ms) ring buffer for remote online lag compensation */
+  private recordBallHistory(): void {
+    const s = this.state;
+    const touchEpoch = s.lastTouchEvent?.tick ?? 0;
+    this.ballHistory.push({
+      tick: s.tick,
+      touchEpoch,
+      pos: { ...s.ball.position },
+      vel: { ...s.ball.velocity },
+    });
+    if (this.ballHistory.length > 7) {
+      this.ballHistory.shift();
+    }
+  }
+
+  /**
+   * Evaluates airborne spike contact with deterministic ~116 ms ball-history lag compensation
+   * for online `remote` players (compensating for ~50-60 ms ping + client interpolation delay).
+   */
+  private evaluateSpikeWithLagComp(
+    player: PlayerState,
+    side: CourtSide
+  ): { evalRes: SpikeContactEval; contactPos: { x: number; y: number; z: number } | null } {
+    const s = this.state;
+    let bestEval = evaluateSpikeContact(player, side, s.ball);
+    let bestPos: { x: number; y: number; z: number } | null = null;
+
+    if (player.controller !== 'remote') {
+      return { evalRes: bestEval, contactPos: null };
+    }
+    // Already got a clean perfect hit on the live ball -> no rewind needed
+    if (bestEval.inRange && bestEval.grade === 'perfect') {
+      return { evalRes: bestEval, contactPos: null };
+    }
+
+    const touchEpoch = s.lastTouchEvent?.tick ?? 0;
+    const rank = (g: SpikeContactEval['grade']) => (g === 'perfect' ? 3 : g === 'good' ? 2 : g === 'bad' ? 1 : 0);
+
+    for (let i = this.ballHistory.length - 1; i >= 0; i--) {
+      const hist = this.ballHistory[i];
+      if (hist.touchEpoch !== touchEpoch) break;
+      if (hist.pos.z * side < -0.35) continue;
+
+      const candBall: BallState = {
+        ...s.ball,
+        position: hist.pos,
+        velocity: hist.vel,
+      };
+      const candEval = evaluateSpikeContact(player, side, candBall);
+      if (!candEval.inRange) continue;
+
+      const isBetter =
+        !bestEval.inRange ||
+        rank(candEval.grade) > rank(bestEval.grade) ||
+        (rank(candEval.grade) === rank(bestEval.grade) && candEval.errorRatio < bestEval.errorRatio);
+      if (isBetter) {
+        bestEval = candEval;
+        bestPos = hist.pos;
+        if (bestEval.grade === 'perfect') break;
+      }
+    }
+
+    return { evalRes: bestEval, contactPos: bestPos };
+  }
+
+  /**
+   * Evaluates ground/air/dive touch with deterministic ~116 ms ball-history lag compensation
+   * for online `remote` players so shots that look hittable at 50-60 ms ping register cleanly.
+   */
+  private tryPlayerTouchWithLagComp(
+    player: PlayerState,
+    input: PlayerInput,
+    side: CourtSide,
+    teammates: PlayerState[],
+    teamTouchesSoFar: number
+  ): { outcome: TouchOutcome | null; contactPos: { x: number; y: number; z: number } | null } {
+    const s = this.state;
+    const liveOutcome = tryPlayerTouch(
+      player,
+      input,
+      side,
+      s.ball,
+      teammates,
+      teamTouchesSoFar,
+      s.config.teamFormat,
+      s.tick,
+      false
+    );
+
+    if (player.controller !== 'remote') {
+      return { outcome: liveOutcome, contactPos: null };
+    }
+    if (liveOutcome && liveOutcome.grade === 'perfect') {
+      return { outcome: liveOutcome, contactPos: null };
+    }
+
+    const touchEpoch = s.lastTouchEvent?.tick ?? 0;
+    const rank = (g: TouchOutcome['grade']) => (g === 'perfect' ? 3 : g === 'good' ? 2 : 1);
+    let bestOutcome = liveOutcome;
+    let bestPos: { x: number; y: number; z: number } | null = null;
+
+    for (let i = this.ballHistory.length - 1; i >= 0; i--) {
+      const hist = this.ballHistory[i];
+      if (hist.touchEpoch !== touchEpoch) break;
+      if (hist.pos.z * side < -0.35) continue;
+
+      const candBall: BallState = {
+        ...s.ball,
+        position: hist.pos,
+        velocity: hist.vel,
+      };
+      const cand = tryPlayerTouch(
+        player,
+        input,
+        side,
+        candBall,
+        teammates,
+        teamTouchesSoFar,
+        s.config.teamFormat,
+        s.tick,
+        false
+      );
+      if (!cand) continue;
+
+      const isBetter =
+        !bestOutcome ||
+        rank(cand.grade) > rank(bestOutcome.grade) ||
+        (rank(cand.grade) === rank(bestOutcome.grade) && cand.errorRatio < bestOutcome.errorRatio);
+      if (isBetter) {
+        bestOutcome = cand;
+        bestPos = hist.pos;
+        if (bestOutcome.grade === 'perfect') break;
+      }
+    }
+
+    return { outcome: bestOutcome, contactPos: bestPos };
   }
 }
