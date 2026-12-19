@@ -98,6 +98,7 @@ export class SalaClient implements OnlineTransport {
   private ws: WebSocket | null = null;
   private currentRoomCode: string | null = null;
   private pendingCreateConfig: MatchConfigOnline | null = null;
+  private pendingJoinCode: string | null = null;
   private status: ConnectionStatus = 'disconnected';
   private intentionalClose = false;
   private reconnectAttempts = 0;
@@ -173,17 +174,20 @@ export class SalaClient implements OnlineTransport {
   public createRoom(config: MatchConfigOnline): void {
     const code = generateSalaCode(5);
     this.pendingCreateConfig = { ...config };
+    this.pendingJoinCode = null;
     this.connectToRoom(code);
   }
 
   public joinRoom(code: string): void {
     const clean = code.trim().toUpperCase();
     this.pendingCreateConfig = null;
+    this.pendingJoinCode = clean;
     this.connectToRoom(clean);
   }
 
   public quickMatch(): void {
     this.pendingCreateConfig = null;
+    this.pendingJoinCode = 'QUICK1';
     this.connectToRoom('QUICK1');
   }
 
@@ -198,6 +202,7 @@ export class SalaClient implements OnlineTransport {
     this.intentionalClose = true;
     this.currentRoomCode = null;
     this.pendingCreateConfig = null;
+    this.pendingJoinCode = null;
     this.baseMatchState = null;
     this.bufferedInputs = [];
     this.clearTimers();
@@ -412,7 +417,11 @@ export class SalaClient implements OnlineTransport {
         if (this.pendingCreateConfig) {
           const cfg = this.pendingCreateConfig;
           this.pendingCreateConfig = null;
-          this.updateRoomConfig(cfg);
+          this.sendJson({ t: 'create_room', v: PROTOCOL_VERSION, config: cfg });
+        } else if (this.pendingJoinCode) {
+          const code = this.pendingJoinCode;
+          this.pendingJoinCode = null;
+          this.sendJson({ t: 'join_room', v: PROTOCOL_VERSION, code });
         }
         break;
       case 'error':

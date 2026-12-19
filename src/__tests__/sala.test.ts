@@ -283,4 +283,53 @@ describe('Compact Codec & Durable Object Sala (Hibernation API)', () => {
     await h.sala.alarm();
     expect(h.getStorage().has('room_meta')).toBe(false);
   });
+
+  it('creates a 2v2 room with explicit config (fillWithBots=false) via create_room and lets a 2nd player join with zero errors', async () => {
+    const h = createMockSalaHarness();
+    const host = h.connectMockClient();
+    const guest = h.connectMockClient();
+
+    await h.sala.webSocketMessage(
+      host.ws,
+      JSON.stringify({ t: 'hello', v: PROTOCOL_VERSION, clientId: 'cli-host-2v2', name: 'Matheus', protocolVersion: PROTOCOL_VERSION })
+    );
+    await h.sala.webSocketMessage(
+      host.ws,
+      JSON.stringify({
+        t: 'create_room',
+        v: PROTOCOL_VERSION,
+        config: {
+          teamFormat: 2,
+          difficulty: 'medium',
+          pointsPerSet: 15,
+          bestOf: 3,
+          switchSides: true,
+          isPublic: true,
+          fillWithBots: false,
+        },
+      })
+    );
+
+    const hostErrors = host.sent.filter((m) => m.t === 'error');
+    expect(hostErrors).toHaveLength(0);
+    const createdState = h.sala.getRoomStatePayload();
+    expect(createdState.config.teamFormat).toBe(2);
+    expect(createdState.config.fillWithBots).toBe(false);
+    expect(createdState.slots).toHaveLength(4);
+
+    await h.sala.webSocketMessage(
+      guest.ws,
+      JSON.stringify({ t: 'hello', v: PROTOCOL_VERSION, clientId: 'cli-guest-2v2', name: 'Joao', protocolVersion: PROTOCOL_VERSION })
+    );
+    await h.sala.webSocketMessage(
+      guest.ws,
+      JSON.stringify({ t: 'join_room', v: PROTOCOL_VERSION, code: createdState.code })
+    );
+
+    const guestErrors = guest.sent.filter((m) => m.t === 'error');
+    expect(guestErrors).toHaveLength(0);
+    expect(h.sala.getRoomStatePayload().slots.filter((s) => s.clientId !== null)).toHaveLength(2);
+
+    h.sala.dispose();
+  });
 });

@@ -682,7 +682,11 @@ export class Sala {
         }
         const prevFormat = this.config.teamFormat;
         this.config = { ...msg.config };
-        if (this.config.teamFormat > prevFormat && this.members.size < this.config.teamFormat * 2) {
+        if (
+          msg.t === 'update_room_config' &&
+          this.config.teamFormat > prevFormat &&
+          this.members.size < this.config.teamFormat * 2
+        ) {
           this.config.fillWithBots = true;
         }
         // Reposition any member displaced by a smaller teamFormat

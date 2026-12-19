@@ -33,11 +33,14 @@ jobs:
       - name: Build client, Node server & Cloudflare Worker
         env:
           VITE_WS_URL: ${{ vars.VITE_WS_URL }}
+          VITE_SALA_WS_URL: ${{ vars.VITE_SALA_WS_URL }}
+          VITE_NET_MODE: ${{ vars.VITE_NET_MODE }}
           VITE_API_URL: ${{ vars.VITE_API_URL }}
         run: |
           npm run build
           npm run build:server
           npm run build:worker
+          npm run build:worker-sala
 
   neon-db-migrate:
     name: Neon DB Schema Migration & Health Check
@@ -112,16 +115,31 @@ jobs:
           fi
 
           WS_URL="${WORKER_URL/https:\/\//wss://}/ws"
+
+          SALA_OUT=$(npx --yes wrangler@4 deploy --config worker-sala/wrangler.jsonc 2>&1)
+          echo "$SALA_OUT"
+
+          SALA_URL=$(echo "$SALA_OUT" | grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' | head -n 1 || true)
+          if [ -z "$SALA_URL" ]; then
+            echo "::error::Não foi possível identificar a URL *.workers.dev do Worker Sala."
+            exit 1
+          fi
+          SALA_WS_URL="${SALA_URL/https:\/\//wss://}"
+
           echo "api_url=$WORKER_URL" >> "$GITHUB_OUTPUT"
           echo "ws_url=$WS_URL" >> "$GITHUB_OUTPUT"
-          echo "Worker publicado em $WORKER_URL (WebSocket: $WS_URL)"
+          echo "sala_ws_url=$SALA_WS_URL" >> "$GITHUB_OUTPUT"
+          echo "Worker Hub publicado em $WORKER_URL (WebSocket: $WS_URL)"
+          echo "Worker Sala DO publicado em $SALA_URL (WebSocket: $SALA_WS_URL/sala/:codigo)"
 
       - name: Build static client pointing to live WebSocket Worker
         env:
           VITE_WS_URL: ${{ vars.VITE_WS_URL || steps.deploy_worker.outputs.ws_url }}
+          VITE_SALA_WS_URL: ${{ vars.VITE_SALA_WS_URL || steps.deploy_worker.outputs.sala_ws_url }}
+          VITE_NET_MODE: ${{ vars.VITE_NET_MODE || 'ws' }}
           VITE_API_URL: ${{ vars.VITE_API_URL || steps.deploy_worker.outputs.api_url }}
         run: |
-          echo "Building Vite client with VITE_WS_URL=$VITE_WS_URL"
+          echo "Building Vite client with VITE_NET_MODE=$VITE_NET_MODE VITE_SALA_WS_URL=$VITE_SALA_WS_URL VITE_WS_URL=$VITE_WS_URL"
           npm run build
 
       - name: Deploy dist to Cloudflare Pages

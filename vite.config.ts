@@ -10,6 +10,11 @@ export default defineConfig({
         ws: true,
         changeOrigin: true,
       },
+      '/sala': {
+        target: 'http://localhost:8080',
+        ws: true,
+        changeOrigin: true,
+      },
       '/health': {
         target: 'http://localhost:8080',
         changeOrigin: true,
