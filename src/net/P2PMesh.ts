@@ -1,10 +1,18 @@
 import type { MatchState, SimEvent } from '../game/types';
+import {
+  decodeCompactInput,
+  decodeCompactSnapshot,
+  encodeCompactInput,
+  type CompactInputTuple,
+  type CompactSnapshotWire,
+} from './compactCodec';
 import type { ConnectionStatus, NetSimSettings } from './NetClient';
-import type {
-  InputCommand,
-  MatchSnapshot,
-  RoomStatePayload,
-  RtcSignalPayload,
+import {
+  sanitizePlayerInput,
+  type InputCommand,
+  type MatchSnapshot,
+  type RoomStatePayload,
+  type RtcSignalPayload,
 } from './protocol';
 
 export type P2PPeerState = 'connecting' | 'connected' | 'failed';
@@ -28,6 +36,7 @@ export type P2PMessage =
   | { t: 'p2p_ping'; clientTime: number }
   | { t: 'p2p_pong'; clientTime: number }
   | { t: 'p2p_input'; inputs: InputCommand[] }
+  | { t: 'p2p_in_c'; i: CompactInputTuple[] }
   | {
       t: 'p2p_match_start';
       yourPlayerId: string;
@@ -39,6 +48,12 @@ export type P2PMessage =
       tick: number;
       lastProcessedSeq: number;
       state: MatchSnapshot;
+    }
+  | {
+      t: 'p2p_snap_c';
+      tick: number;
+      seq: number;
+      s: CompactSnapshotWire;
     }
   | { t: 'p2p_events'; tick: number; events: SimEvent[] }
   | { t: 'p2p_match_end'; finalState: MatchState }
@@ -108,6 +123,10 @@ export class P2PMesh implements OnlineTransport {
   private snapshotTimes: number[] = [];
   private packetSizes: number[] = [];
   private delayedTimers = new Set<ReturnType<typeof setTimeout>>();
+  private baseMatchState: MatchState | null = null;
+  private lastInputSendMs = 0;
+  private readonly minInputIntervalMs = 33; // ~30 Hz steady UDP input rate; edge actions flush immediately
+  private bufferedInputs: InputCommand[] = [];
 
   constructor(myClientId: string, callbacks: P2PMeshCallbacks) {
     this.myClientId = myClientId;
@@ -333,10 +352,36 @@ export class P2PMesh implements OnlineTransport {
 
   public sendInputs(inputs: InputCommand[]): void {
     if (inputs.length === 0) return;
+
+    for (const cmd of inputs) {
+      if (!this.bufferedInputs.some((c) => c.seq === cmd.seq)) {
+        this.bufferedInputs.push(cmd);
+      }
+    }
+    while (this.bufferedInputs.length > 6) {
+      this.bufferedInputs.shift();
+    }
+
+    const hasEdge = inputs.some(
+      (c) =>
+        c.input.jump ||
+        c.input.dive ||
+        c.input.primaryAction ||
+        c.input.secondaryAction
+    );
+    const now = performance.now();
+    if (!hasEdge && now - this.lastInputSendMs < this.minInputIntervalMs) {
+      return;
+    }
+
+    this.lastInputSendMs = now;
+    const batch = this.bufferedInputs;
+    this.bufferedInputs = [];
+
     if (this.simSettings.lossPercent > 0 && Math.random() * 100 < this.simSettings.lossPercent) {
       return;
     }
-    const msg: P2PMessage = { t: 'p2p_input', inputs };
+    const msg: P2PMessage = { t: 'p2p_in_c', i: batch.map(encodeCompactInput) };
     const halfDelay = this.simSettings.latencyMs * 0.5;
     if (halfDelay > 0) {
       const t = setTimeout(() => {
@@ -380,6 +425,8 @@ export class P2PMesh implements OnlineTransport {
     }
     this.role = 'idle';
     this.hostClientId = null;
+    this.baseMatchState = null;
+    this.bufferedInputs = [];
     this.rttMs = 0;
     this.snapshotTimes = [];
     this.packetSizes = [];
@@ -497,13 +544,20 @@ export class P2PMesh implements OnlineTransport {
       if (!msg || typeof msg.t !== 'string') return;
 
       // Simulated inbound loss/latency for F1 network testing
-      if (kind === 'realtime' && msg.t === 'p2p_snapshot' && this.simSettings.lossPercent > 0) {
+      if (
+        kind === 'realtime' &&
+        (msg.t === 'p2p_snapshot' || msg.t === 'p2p_snap_c') &&
+        this.simSettings.lossPercent > 0
+      ) {
         if (Math.random() * 100 < this.simSettings.lossPercent) return;
       }
       const halfDelay = this.simSettings.latencyMs * 0.5;
       if (
         halfDelay > 0 &&
-        (msg.t === 'p2p_snapshot' || msg.t === 'p2p_events' || msg.t === 'p2p_pong')
+        (msg.t === 'p2p_snapshot' ||
+          msg.t === 'p2p_snap_c' ||
+          msg.t === 'p2p_events' ||
+          msg.t === 'p2p_pong')
       ) {
         const t = setTimeout(() => {
           this.delayedTimers.delete(t);
@@ -536,8 +590,28 @@ export class P2PMesh implements OnlineTransport {
         }
         break;
       }
+      case 'p2p_in_c': {
+        if (this.role === 'host' && Array.isArray(msg.i)) {
+          const decoded: InputCommand[] = [];
+          for (const tup of msg.i) {
+            const cmd = decodeCompactInput(tup);
+            if (cmd) {
+              decoded.push({
+                seq: cmd.seq,
+                tick: cmd.tick,
+                input: sanitizePlayerInput(cmd.input),
+              });
+            }
+          }
+          if (decoded.length > 0) {
+            this.callbacks.onGuestInputs?.(link.peerId, decoded);
+          }
+        }
+        break;
+      }
       case 'p2p_match_start': {
         if (this.role === 'guest') {
+          this.baseMatchState = structuredClone(msg.initialState);
           this.callbacks.onHostMatchStart?.(msg.yourPlayerId, msg.initialState, msg.serverTick);
         }
         break;
@@ -547,6 +621,15 @@ export class P2PMesh implements OnlineTransport {
           const now = performance.now();
           this.snapshotTimes.push(now);
           this.callbacks.onHostSnapshot?.(msg.tick, msg.lastProcessedSeq, msg.state, now);
+        }
+        break;
+      }
+      case 'p2p_snap_c': {
+        if (this.role === 'guest' && this.baseMatchState) {
+          const now = performance.now();
+          this.snapshotTimes.push(now);
+          const inflated = decodeCompactSnapshot(msg.s, this.baseMatchState);
+          this.callbacks.onHostSnapshot?.(msg.tick, msg.seq, inflated, now);
         }
         break;
       }
@@ -600,7 +683,7 @@ export class P2PMesh implements OnlineTransport {
       this.sendToHost({ t: 'p2p_ping', clientTime: performance.now() }, 'realtime');
     };
     send();
-    this.pingTimer = setInterval(send, 1500);
+    this.pingTimer = setInterval(send, 1000);
   }
 
   private stopPingLoop(): void {

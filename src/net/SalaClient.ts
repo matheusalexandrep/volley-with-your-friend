@@ -46,9 +46,9 @@ export function resolveNetMode(): NetMode {
   const envVal = (import.meta as unknown as { env?: Record<string, string | undefined> }).env
     ?.VITE_NET_MODE?.trim()
     .toLowerCase();
-  if (envVal === 'webrtc') return 'webrtc';
   if (envVal === 'ws') return 'ws';
-  return 'ws';
+  if (envVal === 'webrtc') return 'webrtc';
+  return 'webrtc';
 }
 
 /**

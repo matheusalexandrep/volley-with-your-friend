@@ -136,7 +136,7 @@ jobs:
         env:
           VITE_WS_URL: ${{ vars.VITE_WS_URL || steps.deploy_worker.outputs.ws_url }}
           VITE_SALA_WS_URL: ${{ vars.VITE_SALA_WS_URL || steps.deploy_worker.outputs.sala_ws_url }}
-          VITE_NET_MODE: ${{ vars.VITE_NET_MODE || 'ws' }}
+          VITE_NET_MODE: ${{ vars.VITE_NET_MODE || 'webrtc' }}
           VITE_API_URL: ${{ vars.VITE_API_URL || steps.deploy_worker.outputs.api_url }}
         run: |
           echo "Building Vite client with VITE_NET_MODE=$VITE_NET_MODE VITE_SALA_WS_URL=$VITE_SALA_WS_URL VITE_WS_URL=$VITE_WS_URL"

@@ -10,14 +10,14 @@ import type {
   TeamId,
   Vec3,
 } from '../game/types';
+import { encodeCompactSnapshot } from '../net/compactCodec';
 import type { ConnectionStatus } from '../net/NetClient';
 import type { OnlineTransport, P2PMesh } from '../net/P2PMesh';
 import { LocalPredictor } from '../net/Prediction';
-import {
-  extractMatchSnapshot,
-  type InputCommand,
-  type MatchSnapshot,
-  type RoomStatePayload,
+import type {
+  InputCommand,
+  MatchSnapshot,
+  RoomStatePayload,
 } from '../net/protocol';
 import { SnapshotBuffer } from '../net/SnapshotBuffer';
 import { MatchSim } from '../sim/MatchSim';
@@ -120,7 +120,7 @@ export class OnlineSession implements GameSession {
   public readonly localPlayerId: string;
 
   private readonly transport: OnlineTransport;
-  private readonly snapshotBuffer = new SnapshotBuffer();
+  private readonly snapshotBuffer: SnapshotBuffer;
   private readonly predictor: LocalPredictor;
 
   private baseState: MatchState;
@@ -137,6 +137,7 @@ export class OnlineSession implements GameSession {
     serverTick: number
   ) {
     this.transport = transport;
+    this.snapshotBuffer = new SnapshotBuffer(transport.transportKind === 'p2p_guest');
     this.localPlayerId = yourPlayerId;
     this.baseState = structuredClone(initialState);
     this.localTick = serverTick;
@@ -363,8 +364,10 @@ export class P2PHostSession implements GameSession {
   private readonly onMatchEnded?: (finalState: MatchState) => void;
 
   private snapshotAccumSec = 0;
-  private readonly snapshotIntervalSec = 1 / 25; // Crisp 25 Hz direct P2P UDP snapshots (low CPU & bandwidth)
+  private readonly snapshotIntervalSec = 1 / 30; // Crisp 30 Hz compact UDP snapshots (~307-550 B, ~9-16 KB/s!)
   private matchEnded = false;
+  private lastBroadcastPhase = '';
+  private lastBroadcastScoreKey = '';
 
   constructor(
     mesh: P2PMesh,
@@ -500,21 +503,26 @@ export class P2PHostSession implements GameSession {
     }
 
     this.snapshotAccumSec += realDt;
+    const scoreKey = `${this.sim.state.score.A}-${this.sim.state.score.B}-${this.sim.state.setsWon.A}-${this.sim.state.setsWon.B}`;
+    const metaChanged =
+      this.sim.state.phase !== this.lastBroadcastPhase || scoreKey !== this.lastBroadcastScoreKey;
     if (
       this.guests.size > 0 &&
-      (this.snapshotAccumSec >= this.snapshotIntervalSec - 1e-6 || events.length > 0)
+      (this.snapshotAccumSec >= this.snapshotIntervalSec - 1e-6 || events.length > 0 || metaChanged)
     ) {
       this.snapshotAccumSec = 0;
-      const snap = extractMatchSnapshot(this.sim.state);
+      this.lastBroadcastPhase = this.sim.state.phase;
+      this.lastBroadcastScoreKey = scoreKey;
+      const compact = encodeCompactSnapshot(this.sim.state, metaChanged);
       for (const g of this.guests.values()) {
         if (!g.connected) continue;
         this.mesh.sendToPeer(
           g.clientId,
           {
-            t: 'p2p_snapshot',
-            tick: snap.tick,
-            lastProcessedSeq: g.queue.lastProcessedSeq,
-            state: snap,
+            t: 'p2p_snap_c',
+            tick: this.sim.state.tick,
+            seq: g.queue.lastProcessedSeq,
+            s: compact,
           },
           'realtime'
         );
@@ -548,7 +556,7 @@ export class P2PHostSession implements GameSession {
       interpDelayMs: 0,
       serverTick: this.sim.state.tick,
       localTick: this.sim.state.tick,
-      snapshotsPerSec: 25,
+      snapshotsPerSec: 30,
       avgPacketBytes: this.mesh.getAvgPacketBytes(),
       pendingInputs: 0,
       predictionErrorMeters: 0,

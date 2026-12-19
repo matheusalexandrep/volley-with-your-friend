@@ -5,6 +5,7 @@ import { DEFAULT_ONLINE_CONFIG, RoomManager } from '../../server/RoomManager';
 import { P2PHostSession } from '../core/GameSession';
 import { GAME_CONFIG } from '../game/config';
 import { createEmptyInput } from '../game/types';
+import { decodeCompactSnapshot } from '../net/compactCodec';
 import type { P2PMesh, P2PMessage } from '../net/P2PMesh';
 import type { ServerMessage } from '../net/protocol';
 
@@ -145,6 +146,15 @@ describe('Room & RoomManager Lifecycle', () => {
     }
     for (let i = 0; i < 30; i++) {
       p2pHost.step(1 / 60, createEmptyInput());
+    }
+    const compactSnaps = sentToPeers.filter((e) => e.peerId === 'client-bob' && e.msg.t === 'p2p_snap_c');
+    expect(compactSnaps.length).toBeGreaterThan(5);
+    const lastSnap = compactSnaps.at(-1)!.msg;
+    expect(JSON.stringify(lastSnap).length).toBeLessThan(950);
+    if (lastSnap.t === 'p2p_snap_c' && startMsg && startMsg.msg.t === 'p2p_match_start') {
+      const inflated = decodeCompactSnapshot(lastSnap.s, startMsg.msg.initialState);
+      expect(inflated.tick).toBe(lastSnap.tick);
+      expect(inflated.players.length).toBe(4);
     }
     const p2pState = p2pHost.getRenderState();
     expect(p2pState.players.find((p) => p.id === 'A-0')!.controller).toBe('local');

@@ -176,7 +176,7 @@ export class UIManager {
   private returnFromSettings: AppScreen = 'menu';
 
   // Online UI state
-  private netMode: NetMode = 'ws';
+  private netMode: NetMode = 'webrtc';
   private connectionStatus: ConnectionStatus = 'disconnected';
   private onlineError: string | null = null;
   private roomState: RoomStatePayload | null = null;

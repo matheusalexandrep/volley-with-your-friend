@@ -34,19 +34,30 @@ function lerpAngle(a: number, b: number, t: number): number {
 export class SnapshotBuffer {
   private readonly buffer: TimedSnapshot[] = [];
   private readonly maxSize = 24;
-  private readonly minInterpDelayMs = 46;
-  private readonly maxInterpDelayMs = Math.max(115, GAME_CONFIG.net.interpDelayMs);
-  private avgIntervalMs = 40;
-  private jitterMs = 6;
-  private adaptiveDelayMs = 58;
+  private readonly minInterpDelayMs: number;
+  private readonly maxInterpDelayMs: number;
+  private readonly initialIntervalMs: number;
+  private readonly initialDelayMs: number;
+  private avgIntervalMs: number;
+  private jitterMs = 5;
+  private adaptiveDelayMs: number;
   private readonly maxExtrapSec =
     GAME_CONFIG.net.maxBallExtrapSnapshots / GAME_CONFIG.net.snapshotRateHz;
 
+  constructor(isDirectP2P = false) {
+    this.minInterpDelayMs = isDirectP2P ? 34 : 46;
+    this.maxInterpDelayMs = isDirectP2P ? 100 : Math.max(115, GAME_CONFIG.net.interpDelayMs);
+    this.initialIntervalMs = isDirectP2P ? 33 : 40;
+    this.initialDelayMs = isDirectP2P ? 40 : 58;
+    this.avgIntervalMs = this.initialIntervalMs;
+    this.adaptiveDelayMs = this.initialDelayMs;
+  }
+
   public reset(): void {
     this.buffer.length = 0;
-    this.avgIntervalMs = 40;
-    this.jitterMs = 6;
-    this.adaptiveDelayMs = 58;
+    this.avgIntervalMs = this.initialIntervalMs;
+    this.jitterMs = 5;
+    this.adaptiveDelayMs = this.initialDelayMs;
   }
 
   public getEffectiveDelayMs(): number {
