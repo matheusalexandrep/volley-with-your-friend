@@ -33,6 +33,7 @@ import {
   computeSpikeLaunch,
   computeUnderhandServe,
   evaluateSpikeContact,
+  getDiveContactCenter,
   getOpponentTeam,
   getSpikeHandPosition,
   isFrontRowSlot,
@@ -602,7 +603,7 @@ export class MatchSim {
       s.ball.spin = { x: -srvSide * (2.5 + heightLevel * 4), y: 0, z: 0 };
       s.ball.prediction = predictBallLanding(s.ball);
       server.lastAction = 'set';
-      server.actionAnimTimer = 0.28;
+      server.actionAnimTimer = 0.34;
       server.secondaryBufferTimer = 0;
       return;
     }
@@ -681,7 +682,7 @@ export class MatchSim {
       s.lastTouchPlayerId = server.id;
       server.touchCooldown = GAME_CONFIG.player.touchActionCooldown;
       server.lastAction = 'serve_underhand';
-      server.actionAnimTimer = 0.35;
+      server.actionAnimTimer = 0.42;
 
       const touchEvent: TouchEvent = {
         tick: s.tick,
@@ -927,7 +928,7 @@ export class MatchSim {
           server.touchCooldown = GAME_CONFIG.player.touchActionCooldown;
           server.primaryBufferTimer = 0;
           server.lastAction = 'serve_underhand';
-          server.actionAnimTimer = 0.35;
+          server.actionAnimTimer = 0.42;
 
           const touchEvent: TouchEvent = {
             tick: s.tick,
@@ -1050,13 +1051,18 @@ export class MatchSim {
       for (const p of s.players) {
         const side = s.teamSides[p.team];
         if (prevBallPos.z * side < -0.25) continue;
-        if (p.touchCooldown > 0) continue;
+        if (p.touchCooldown > 0 || this.isPlayerLockedFromTouching(p)) continue;
         const inp = inputs.get(p.id) ?? createEmptyInput();
         const activeSwing =
           p.primaryBufferTimer > 0 || p.secondaryBufferTimer > 0 || p.diveTimer > 0;
         if (!activeSwing) continue;
-        const reach = p.diveTimer > 0 ? GAME_CONFIG.touch.diveReach : GAME_CONFIG.touch.groundReach;
-        if (distXZ(p.position, prevBallPos) <= reach) {
+        const isDiving = p.diveTimer > 0;
+        const reach = isDiving ? GAME_CONFIG.touch.diveReach : GAME_CONFIG.touch.groundReach;
+        const maxY = isDiving
+          ? GAME_CONFIG.touch.maxHeightDive
+          : GAME_CONFIG.touch.maxHeightGround;
+        const contactOrigin = isDiving ? getDiveContactCenter(p) : p.position;
+        if (prevBallPos.y <= maxY && distXZ(contactOrigin, prevBallPos) <= reach) {
           // Lift ball just above sand so the regular touch resolution handles the save cleanly!
           s.ball.position.x = prevBallPos.x;
           s.ball.position.y = skimY;
@@ -1080,6 +1086,10 @@ export class MatchSim {
 
     // Rule 4 (Bola carregada / retida): holding primary/secondary continuously while ball sits inside hands
     for (const p of s.players) {
+      if (this.isPlayerLockedFromTouching(p)) {
+        p.carryContactTimer = 0;
+        continue;
+      }
       const inp = inputs.get(p.id) ?? createEmptyInput();
       const handCenterY = p.position.y + 1.45;
       const distToHands = Math.hypot(
@@ -1141,7 +1151,7 @@ export class MatchSim {
       const block = tryBlockTouch(p, side, s.ball, s.tick);
       if (block) {
         // Rule 6 (Proibido bloquear o saque adversário)
-        if (s.ball.isServeBall && s.ball.crossedNetSinceServe && p.team !== s.ball.lastTouchedByTeam) {
+        if (this.isActiveServeBall() && p.team !== s.servingTeam) {
           const opp = getOpponentTeam(p.team);
           s.stats[p.team].errors++;
           this.awardPoint(
@@ -1189,6 +1199,7 @@ export class MatchSim {
           s.ball.position.y >= court.netHeight - 0.25
             ? s.players.find((o) => {
                 if (o.team === p.team || o.isGrounded || o.touchCooldown > 0) return false;
+                if (!o.isBlocking && this.isPlayerLockedFromTouching(o)) return false;
                 const oInp = inputs.get(o.id) ?? createEmptyInput();
                 const wantsAct =
                   oInp.primaryAction ||
@@ -1266,6 +1277,8 @@ export class MatchSim {
       const side = s.teamSides[p.team];
       // Prevent reaching across the net to hit balls far on opponent side
       if (s.ball.position.z * side < -0.35) continue;
+      // Player who already took their touch cannot hit the ball again until another player/block/net crossing resets it
+      if (this.isPlayerLockedFromTouching(p)) continue;
 
       const inp = inputs.get(p.id) ?? createEmptyInput();
       const spikeCfg = GAME_CONFIG.touch.spike;
@@ -1317,9 +1330,8 @@ export class MatchSim {
 
         // Rule 6 (Proibido atacar saque adversário na zona de frente inteiramente acima da rede)
         if (
-          s.ball.isServeBall &&
-          s.ball.crossedNetSinceServe &&
-          p.team !== s.ball.lastTouchedByTeam &&
+          this.isActiveServeBall() &&
+          p.team !== s.servingTeam &&
           Math.abs(p.position.z) <= court.attackZoneZ &&
           s.ball.position.y - GAME_CONFIG.ball.radius > court.netHeight
         ) {
@@ -1378,14 +1390,11 @@ export class MatchSim {
           (!isBot || spikeCfg.botSpikesTriggerSlowMo) &&
           (evalRes.grade === 'perfect' || evalRes.grade === 'good');
 
+        // Validate possession/fault rules immediately before entering slow-mo
         if (triggerSlowMoStage) {
-          // Validate possession/fault rules immediately before entering slow-mo
           if (s.currentSideTeam === p.team) {
             if (s.lastTouchPlayerId === p.id) {
-              const opp = getOpponentTeam(p.team);
-              s.stats[p.team].errors++;
-              this.awardPoint(opp, 'double_touch', 'TOQUE DUPLO!', `${p.name} tocou duas vezes seguidas`, events);
-              return;
+              continue;
             }
             if (s.teamTouchCount + 1 > rules.maxTouchesPerTeam) {
               const opp = getOpponentTeam(p.team);
@@ -1395,13 +1404,14 @@ export class MatchSim {
             }
           }
 
-          // Lock ball to attacker's hand and start Stage 2 (1s Slow-Mo + Power Bar)!
+          // Lock ball to attacker's hand and start Stage 2 (Slow-Mo + Power Bar)!
+          // Hold actionAnimTimer = 0 so the character coils in bow-and-arrow pose and ONLY whips on release!
           const handPos = getSpikeHandPosition(p, side);
           s.ball.position = { ...handPos };
           s.ball.velocity = vec3();
           p.primaryBufferTimer = 0;
           p.lastAction = 'spike';
-          p.actionAnimTimer = 0.45;
+          p.actionAnimTimer = 0;
 
           const useSlowMo = this.spikeSlowMoEnabled;
           const durationSec = useSlowMo
@@ -1596,9 +1606,8 @@ export class MatchSim {
 
       // Rule 6 (Proibido atacar saque adversário na zona de frente acima da rede)
       if (
-        s.ball.isServeBall &&
-        s.ball.crossedNetSinceServe &&
-        p.team !== s.ball.lastTouchedByTeam &&
+        this.isActiveServeBall() &&
+        p.team !== s.servingTeam &&
         (outcome.touchType === 'spike' || outcome.touchType === 'tip') &&
         Math.abs(p.position.z) <= court.attackZoneZ &&
         s.ball.position.y - GAME_CONFIG.ball.radius > court.netHeight
@@ -1644,32 +1653,13 @@ export class MatchSim {
         s.firstTouchHardDefenseWindow = 0;
       }
 
-      // Rule 4 (Dois toques): permitted ONLY on 1st team touch during rapid single defensive action!
-      let usedFirstTouchMultiContact = false;
+      // Player who already touched cannot hit again on the same team possession
       if (s.lastTouchPlayerId === p.id) {
-        const allowedFirstTouchMulti =
-          s.teamTouchCount === 1 &&
-          s.firstTouchHardDefenseWindow > 0 &&
-          p.carryContactTimer <= 0.05;
-        if (allowedFirstTouchMulti) {
-          usedFirstTouchMultiContact = true;
-          s.firstTouchHardDefenseWindow = 0;
-        } else {
-          const opp = getOpponentTeam(p.team);
-          s.stats[p.team].errors++;
-          this.awardPoint(
-            opp,
-            'double_touch',
-            'TOQUE DUPLO!',
-            `${p.name} tocou duas vezes seguidas`,
-            events
-          );
-          return;
-        }
+        return;
       }
 
       // Rule 4 (Quatro toques): maximum 3 touches per team
-      const nextTouchCount = usedFirstTouchMultiContact ? s.teamTouchCount : s.teamTouchCount + 1;
+      const nextTouchCount = s.teamTouchCount + 1;
       if (nextTouchCount > rules.maxTouchesPerTeam) {
         const opp = getOpponentTeam(p.team);
         s.stats[p.team].errors++;
@@ -1683,12 +1673,9 @@ export class MatchSim {
         return;
       }
 
-      // Open rapid defensive multi-contact window on 1st touch receiving a serve or hard attack
-      if (!usedFirstTouchMultiContact && nextTouchCount === 1 && (wasServeBall || wasHardAttack)) {
-        s.firstTouchHardDefenseWindow = rules.firstTouchMultiContactWindowSec;
-      } else if (!usedFirstTouchMultiContact) {
-        s.firstTouchHardDefenseWindow = 0;
-      }
+      void wasServeBall;
+      void wasHardAttack;
+      s.firstTouchHardDefenseWindow = 0;
 
       // Apply valid touch
       s.postSpikeSlowMoTimer = 0;
@@ -1858,10 +1845,7 @@ export class MatchSim {
       s.lastTouchPlayerId = null;
     }
 
-    if (s.lastTouchPlayerId === player.id) {
-      const opp = getOpponentTeam(player.team);
-      s.stats[player.team].errors++;
-      this.awardPoint(opp, 'double_touch', 'TOQUE DUPLO!', `${player.name} tocou duas vezes seguidas`, events);
+    if (this.isPlayerLockedFromTouching(player)) {
       return;
     }
 
@@ -1894,7 +1878,7 @@ export class MatchSim {
     player.primaryBufferTimer = 0;
     player.secondaryBufferTimer = 0;
     player.lastAction = 'spike';
-    player.actionAnimTimer = 0.42;
+    player.actionAnimTimer = 0.45;
 
     s.lastSpikeDebug = {
       timingOffsetSec,
@@ -2150,6 +2134,33 @@ export class MatchSim {
     s.servingTeam = s.currentSet % 2 === 1 ? 'A' : 'B';
   }
 
+  /** True when the ball is genuinely a struck serve currently in play (excludes uninitialized test balls) */
+  private isActiveServeBall(): boolean {
+    const b = this.state.ball;
+    return (
+      b.isServeBall &&
+      (b.lastTouchType === 'serve_underhand' ||
+        b.lastTouchType === 'serve_jump' ||
+        b.crossedNetSinceServe)
+    );
+  }
+
+  /**
+   * Returns true when this player is not permitted to contact the ball right now:
+   *  1. Rule 5 (O Saque): NO player on the serving team may touch/set/intercept their own
+   *     team's serve before it crosses the net.
+   *  2. Consecutive-touch lockout: after a player takes their touch on their team's current
+   *     possession, they cannot hit the ball again until a teammate touches, a block occurs,
+   *     or the ball crosses the net.
+   */
+  private isPlayerLockedFromTouching(player: PlayerState): boolean {
+    const s = this.state;
+    if (this.isActiveServeBall() && !s.ball.crossedNetSinceServe && player.team === s.servingTeam) {
+      return true;
+    }
+    return s.currentSideTeam === player.team && s.lastTouchPlayerId === player.id;
+  }
+
   /** Records ball kinematics into a short 7-tick (~116 ms) ring buffer for remote online lag compensation */
   private recordBallHistory(): void {
     const s = this.state;
@@ -2250,8 +2261,11 @@ export class MatchSim {
     const rank = (g: TouchOutcome['grade']) => (g === 'perfect' ? 3 : g === 'good' ? 2 : 1);
     let bestOutcome = liveOutcome;
     let bestPos: { x: number; y: number; z: number } | null = null;
+    // Keep dive lag-comp brief (~50 ms) so online dives cannot grab fast balls far outside reach
+    const maxRewindTicks = player.diveTimer > 0 ? 3 : this.ballHistory.length;
+    const minHistIdx = Math.max(0, this.ballHistory.length - maxRewindTicks);
 
-    for (let i = this.ballHistory.length - 1; i >= 0; i--) {
+    for (let i = this.ballHistory.length - 1; i >= minHistIdx; i--) {
       const hist = this.ballHistory[i];
       if (hist.touchEpoch !== touchEpoch) break;
       if (hist.pos.z * side < -0.35) continue;

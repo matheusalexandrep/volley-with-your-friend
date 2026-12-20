@@ -71,9 +71,11 @@ export const GAME_CONFIG = {
   touch: {
     groundReach: 2.15,
     airReach: 2.55,
-    diveReach: 2.85,
+    diveReach: 1.35,
+    diveForwardOffset: 0.35,
     minHeightGround: 0.05, // Allows low foot / kick saves (any body part legal)
     maxHeightGround: 2.85,
+    maxHeightDive: 1.35,   // Lying flat on sand: only low saves, never overhead balls
     minHeightAir: 1.35,
     maxHeightAir: 4.45,
     /** Block volume when jumping near the net */
@@ -248,6 +250,102 @@ export const GAME_CONFIG = {
     ballBiasX: 0.22,
     ballBiasY: 0.16,
     fov: 66,
+    /** Subtle physical camera micro-juice (non-disorienting, easily tunable) */
+    jumpLift: 0.14,
+    landingDip: 0.11,
+    landingDipDecay: 9.5,
+    blockShakeIntensity: 0.19,
+    serveShakeIntensity: 0.26,
+  },
+
+  /** Procedural athletic character animation & footwork tuning */
+  animation: {
+    /** Exponential smoothing rates (1/s) per animation family */
+    idleBlend: 11.5,
+    locomotionBlend: 16.5,
+    actionBlend: 24.0,
+    airBlend: 18.5,
+    recoveryBlend: 15.0,
+    yawSmoothRate: 15.0,
+    lookAtBlend: 10.5,
+    /** Athletic ready stance posture */
+    readyHipDrop: 0.055,
+    readyKneeBend: 0.42,
+    readyHipFlex: -0.25,
+    readyTorsoLean: 0.19,
+    /** Lean, acceleration, braking & approach weight */
+    sprintPitchMax: 0.24,
+    brakePitchMax: 0.16,
+    lateralBankMax: 0.15,
+    approachSpeedThreshold: 3.4,
+    approachDipDepth: 0.065,
+    /** Stride cadence & leg amplitude matched to ground speed (prevents foot skating) */
+    walkStrideGain: 0.46,
+    sprintStrideGain: 0.78,
+    strafeStrideGain: 0.44,
+    backpedalStrideGain: 0.48,
+    walkCycleScale: 2.35,
+    sprintCycleScale: 1.92,
+    strafeCycleScale: 2.65,
+    /** Landing shock absorption */
+    landingDurationSec: 0.18,
+    landingMaxDrop: 0.13,
+    landingMaxKneeBend: 0.76,
+    /** Ball gaze tracking bounds (radians) */
+    headMaxYaw: 0.62,
+    headMaxPitch: 0.52,
+    torsoLookWeight: 0.18,
+    /** Footwork VFX trigger thresholds */
+    hardBrakeAccelThreshold: 14.0,
+    hardStartSpeedThreshold: 2.4,
+    swingArcDurationSec: 0.22,
+  },
+
+  /** Living Ambient Walkers, Crowd Spectators, Reactions & LOD tuning (100% client-side) */
+  npc: {
+    /** Active NPC counts per graphics quality preset */
+    walkerCount: { low: 7, medium: 11, high: 14 },
+    spectatorCount: { low: 12, medium: 16, high: 20 },
+    /** Walker locomotion individuality & steering avoidance */
+    walkerMinSpeed: 1.05,
+    walkerMaxSpeed: 2.05,
+    walkerTurnSpeed: 5.5,
+    walkerAvoidRadius: 1.35,
+    playerAvoidRadius: 2.6,
+    /** Idle pause chances when a walker reaches a point of interest (0..1) */
+    walkerIdleChance: {
+      watchCourt: 0.34,
+      phone: 0.16,
+      chat: 0.18,
+      drink: 0.14,
+      sitBench: 0.18,
+    },
+    walkerIdleMinSec: 3.2,
+    walkerIdleMaxSec: 8.5,
+    walkerGlanceDist: 16.5,
+    /** Spectator ball-tracking & staggered human reaction timing */
+    gazeLagMin: 3.6,
+    gazeLagMax: 7.4,
+    reactionDelayMinSec: 0.06,
+    reactionDelayMaxSec: 0.44,
+    idleSwitchMinSec: 4.5,
+    idleSwitchMaxSec: 11.0,
+    /** Match-event thresholds */
+    longRallyTouchesTier1: 5,
+    longRallyTouchesTier2: 9,
+    spectacularSpikeKmh: 76,
+    /** Group cheer choreography (Mexican wave & rhythmic claps) */
+    waveCooldownSec: 26.0,
+    waveChanceOnBigPoint: 0.42,
+    waveStepDelaySec: 0.13,
+    clapCooldownSec: 18.0,
+    clapChanceOnLongRally: 0.55,
+    clapCadenceHz: 2.25,
+    /** 3-tier camera distance LOD thresholds (meters) */
+    lodNearDist: 26.0,
+    lodMidDist: 52.0,
+    lodMidSkipFrames: 2,
+    lodFarSkipFrames: 6,
   },
 
   /** Online networking & authoritative server tuning */

@@ -2089,15 +2089,12 @@ export class UIManager {
         sc.power >= spikeCfg.spikeGoldZoneStart &&
         sc.power <= spikeCfg.spikeGoldZoneEnd;
 
-      if (!sc.predictedInBounds) {
-        r.spikeBounds.textContent = '⚠ FORA!';
-        r.spikeBounds.className = 'spike-bar-bounds spike-bounds-out';
-      } else if (inGold) {
+      if (inGold) {
         r.spikeBounds.textContent = '★ ZONA DOURADA!';
         r.spikeBounds.className = 'spike-bar-bounds spike-bounds-gold';
       } else {
-        r.spikeBounds.textContent = '✓ DENTRO';
-        r.spikeBounds.className = 'spike-bar-bounds spike-bounds-in';
+        r.spikeBounds.textContent = '';
+        r.spikeBounds.className = 'spike-bar-bounds';
       }
     }
 

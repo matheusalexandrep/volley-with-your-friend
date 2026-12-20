@@ -210,7 +210,14 @@ export class BotController {
         let targetX = slot.x * side;
         let targetZ = slot.zDist * side;
 
-        if ((headingToUs || ballOnOurSide) && state.config.teamFormat >= 2) {
+        const ownServeInFlight =
+          state.ball.isServeBall &&
+          !state.ball.crossedNetSinceServe &&
+          (state.ball.lastTouchType === 'serve_underhand' ||
+            state.ball.lastTouchType === 'serve_jump') &&
+          player.team === state.servingTeam;
+
+        if (!ownServeInFlight && (headingToUs || ballOnOurSide) && state.config.teamFormat >= 2) {
           if (teamTouches === 0 && slot.zDist < 3.5) {
             // Setter moves to front-center ready for touch 2
             player.aiState = 'support_set';
@@ -246,6 +253,17 @@ export class BotController {
   }
 
   private selectDesignatedPlayer(state: MatchState, team: TeamId): string | null {
+    // Rule 5 (O Saque): serving team can never intercept or set its own serve before crossing the net
+    if (
+      state.ball.isServeBall &&
+      !state.ball.crossedNetSinceServe &&
+      (state.ball.lastTouchType === 'serve_underhand' ||
+        state.ball.lastTouchType === 'serve_jump') &&
+      team === state.servingTeam
+    ) {
+      return null;
+    }
+
     const side = state.teamSides[team];
     const pred = state.ball.prediction;
     const ballOnOurSide = getCourtSide(state.ball.position.z) === side;
@@ -369,8 +387,8 @@ export class BotController {
       pred.willLand &&
       pred.timeToLand < 0.42 &&
       hDistToBall > 1.85 &&
-      hDistToBall < 3.6 &&
-      ballY < 1.85 &&
+      hDistToBall < 2.95 &&
+      ballY < 1.4 &&
       this.pseudoRand(state.tick + player.slotIndex * 7) < diffCfg.diveChance
     ) {
       input.dive = true;

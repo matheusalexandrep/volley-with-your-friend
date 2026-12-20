@@ -111,6 +111,10 @@ class VolleyApp {
       );
     });
     this.sound.setVolume(this.settings.volume);
+    this.sound.attachCrowdEventBus(
+      this.renderer.getCrowdEventBus(),
+      () => this.session?.getLocalTeam() ?? 'A'
+    );
     this.netMode = resolveNetMode();
 
     this.salaClient = new SalaClient(clientId, savedName || 'Jogador', {

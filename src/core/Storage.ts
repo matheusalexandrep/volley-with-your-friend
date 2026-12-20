@@ -26,7 +26,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
 export const SKIN_TONE_PRESETS: Array<{ label: string; hex: string }> = [
   { label: 'Porcelana', hex: '#fde2cc' },
   { label: 'Claro', hex: '#f7cfa8' },
-  { label: 'Dourado', hex: '#f2c29b' },
+  { label: 'Dourado', hex: '#f4c7a3' },
   { label: 'Bronzeado', hex: '#e0a97e' },
   { label: 'Caramelo', hex: '#c68652' },
   { label: 'Moreno', hex: '#9e6238' },
@@ -35,6 +35,7 @@ export const SKIN_TONE_PRESETS: Array<{ label: string; hex: string }> = [
 ];
 
 export const HAIR_COLOR_PRESETS: Array<{ label: string; hex: string }> = [
+  { label: 'Castanho Escuro', hex: '#3b3532' },
   { label: 'Preto', hex: '#1c1917' },
   { label: 'Castanho', hex: '#54351f' },
   { label: 'Loiro', hex: '#d8a846' },
@@ -46,6 +47,7 @@ export const HAIR_COLOR_PRESETS: Array<{ label: string; hex: string }> = [
 ];
 
 export const EYE_COLOR_PRESETS: Array<{ label: string; hex: string }> = [
+  { label: 'Castanho Escuro', hex: '#2e2623' },
   { label: 'Castanho', hex: '#3d2514' },
   { label: 'Preto', hex: '#14171f' },
   { label: 'Azul', hex: '#1c7ed6' },
@@ -55,36 +57,36 @@ export const EYE_COLOR_PRESETS: Array<{ label: string; hex: string }> = [
 ];
 
 export const CLOTHING_COLOR_PRESETS: Array<{ label: string; hex: string }> = [
-  { label: 'Verde Praia', hex: '#0ca678' },
+  { label: 'Verde Praia', hex: '#2e9a62' },
   { label: 'Azul Oceano', hex: '#1c7ed6' },
   { label: 'Laranja Sol', hex: '#f76707' },
   { label: 'Vermelho', hex: '#e03131' },
-  { label: 'Amarelo', hex: '#ffd43b' },
+  { label: 'Amarelo', hex: '#f2d06b' },
   { label: 'Roxo', hex: '#7950f2' },
   { label: 'Rosa', hex: '#f06595' },
   { label: 'Turquesa', hex: '#15aabf' },
-  { label: 'Branco', hex: '#f8f9fa' },
-  { label: 'Marinho', hex: '#162b4d' },
-  { label: 'Grafite', hex: '#2b2d42' },
+  { label: 'Branco', hex: '#f5f5f5' },
+  { label: 'Marinho', hex: '#23395b' },
+  { label: 'Chumbo', hex: '#333333' },
   { label: 'Preto', hex: '#14161c' },
 ];
 
 export const DEFAULT_APPEARANCE: CharacterAppearance = {
-  skinColor: '#f2c29b',
+  skinColor: '#f4c7a3',
   hairStyle: 'short',
-  hairColor: '#1c1917',
-  eyeColor: '#3d2514',
+  hairColor: '#3b3532',
+  eyeColor: '#2e2623',
   eyebrowStyle: 'natural',
   topStyle: 'volleyball_jersey',
-  topColor: '#0ca678',
-  topAccentColor: '#ffe066',
+  topColor: '#2e9a62',
+  topAccentColor: '#f2d06b',
   jerseyNumber: 1,
   bottomStyle: 'volleyball_shorts',
-  bottomColor: '#162b4d',
+  bottomColor: '#23395b',
   shoeStyle: 'sneaker',
-  shoeColor: '#f8f9fa',
+  shoeColor: '#f5f5f5',
   headAccessory: 'headband',
-  accessoryColor: '#ffe066',
+  accessoryColor: '#f2d06b',
   wristbands: 'both',
   socks: 'short',
 };

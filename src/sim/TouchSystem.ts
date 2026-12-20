@@ -346,6 +346,19 @@ export function checkServeScreening(
 }
 
 /**
+ * Forward-shifted dive contact origin representing the diving player's outstretched arms
+ * rather than an oversized 360-degree circle around the hips.
+ */
+export function getDiveContactCenter(player: PlayerState): Vec3 {
+  const offset = GAME_CONFIG.touch.diveForwardOffset;
+  return {
+    x: player.position.x + player.diveDirX * offset,
+    y: player.position.y,
+    z: player.position.z + player.diveDirZ * offset,
+  };
+}
+
+/**
  * Evaluates whether a player's buffered Primary/Secondary/Dive action connects with the ball,
  * determines the contextual touch type (bump/set/spike/tip), computes timing grade,
  * and outputs the new ball velocity & spin.
@@ -383,12 +396,13 @@ export function tryPlayerTouch(
     ? cfg.minHeightGround
     : Math.max(cfg.minHeightAir, player.position.y + 0.55);
   const maxY = isDiving
-    ? 2.25
+    ? cfg.maxHeightDive
     : player.isGrounded
       ? cfg.maxHeightGround
       : Math.min(cfg.maxHeightAir, player.position.y + GAME_CONFIG.player.height + 0.95);
 
-  const hDist = distXZ(player.position, ball.position);
+  const contactOrigin = isDiving ? getDiveContactCenter(player) : player.position;
+  const hDist = distXZ(contactOrigin, ball.position);
   if (hDist > reach) return null;
   if (ball.position.y < minY || ball.position.y > maxY) return null;
 
@@ -397,7 +411,18 @@ export function tryPlayerTouch(
   if (isJumpServeHit) {
     touchType = 'serve_jump';
   } else if (!player.isGrounded) {
-    touchType = wantsSecondary && !wantsPrimary ? 'tip' : 'spike';
+    if (wantsSecondary && !wantsPrimary) {
+      // Airborne secondary on 2nd touch aimed clearly on own court -> Jump Set!
+      // Near net / opponent court / 3rd touch / 1v1 stays Tip (Largada)!
+      const isJumpSet =
+        teamSize > 1 &&
+        teamTouchCount === 1 &&
+        input.setTargetZ > 0.15 &&
+        Math.abs(player.position.z) > 1.35;
+      touchType = isJumpSet ? 'set' : 'tip';
+    } else {
+      touchType = 'spike';
+    }
   } else if (isDiving) {
     touchType = 'bump';
   } else if (teamSize === 1) {
@@ -416,7 +441,7 @@ export function tryPlayerTouch(
   }
 
   // Compute ideal contact height for timing quality
-  let idealY: number = cfg.bump.idealHeight;
+  let idealY: number = isDiving ? 0.55 : cfg.bump.idealHeight;
   if (touchType === 'set') idealY = cfg.set.idealHeight;
   else if (touchType === 'spike' || touchType === 'serve_jump' || touchType === 'tip') {
     idealY = player.position.y + GAME_CONFIG.player.height + cfg.spike.idealHeightOffset;
@@ -574,9 +599,76 @@ export function tryPlayerTouch(
     newVelocity.y = clamp(Math.max(newVelocity.y, minVyForPower), cfg.set.minUpwardVy * 0.7, cfg.set.maxUpwardVy);
     newSpin = { x: -playerSide * (1.8 + effectivePower * 2.5), y: 0, z: 0 };
   } else {
-    // Bump / Receive: either pass to teammate (touch 0) or send safely over net (1v1 or touch 2)
+    // Bump / Receive / Dive save
     const sendOverNet = teamSize === 1 || teamTouchCount >= 2;
-    if (sendOverNet) {
+    if (isDiving && player.controller !== 'bot') {
+      // Human dive save: ALWAYS aim strictly toward the mouse cursor (never auto-lock onto a teammate!)
+      const cursorOnOpponentCourt = input.setTargetZ <= 0.005;
+      const diveSendOverNet = sendOverNet || cursorOnOpponentCourt;
+
+      if (diveSendOverNet) {
+        const spread = grade === 'perfect' ? 0.25 : grade === 'good' ? 0.85 : 2.1;
+        const maxDiveAimX = court.halfWidth + 1.35;
+        const maxDiveDepthZ = court.halfLength + 1.4;
+        const rawDepthNorm = clamp((input.aimDepth + 1) * 0.5, 0, 1);
+
+        const mouseOppX = cursorOnOpponentCourt
+          ? clamp(input.aimX * playerSide * maxDiveAimX, -maxDiveAimX, maxDiveAimX)
+          : clamp(player.setAimTarget.x, -(court.halfWidth - 0.45), court.halfWidth - 0.45);
+        const mouseOppZMag = cursorOnOpponentCourt
+          ? 1.8 + rawDepthNorm * (maxDiveDepthZ - 1.8)
+          : 3.2;
+
+        const target: Vec3 = {
+          x: clamp(
+            mouseOppX + jitterX * spread,
+            -(court.halfWidth + 1.8),
+            court.halfWidth + 1.8
+          ),
+          y: ballCfg.radius,
+          z: oppSide * clamp(mouseOppZMag + jitterZ * spread, 1.8, court.halfLength + 1.8),
+        };
+        const ft = grade === 'perfect' ? 1.12 : grade === 'good' ? 1.24 : 1.38;
+        newVelocity = solveArcClearingNet(
+          ball.position,
+          target,
+          ft,
+          court.netHeight + (grade === 'bad' ? 0.12 : 0.85)
+        );
+        newSpin = { x: oppSide * 5, y: jitterX * 2, z: 0 };
+      } else {
+        // Mouse is on own court -> direct dive save toward exact mouse target (`player.setAimTarget`)
+        const spread = grade === 'perfect' ? 0.22 : grade === 'good' ? cfg.bump.goodSpread : cfg.bump.badSpread;
+        const targetX = clamp(
+          player.setAimTarget.x + jitterX * spread,
+          -court.halfWidth + 0.35,
+          court.halfWidth - 0.35
+        );
+        const targetZ =
+          playerSide *
+          clamp(
+            Math.abs(player.setAimTarget.z) + jitterZ * spread * 0.6,
+            cfg.set.minNetZ,
+            court.halfLength - 0.35
+          );
+        const ft =
+          grade === 'perfect'
+            ? cfg.bump.flightTimePerfect
+            : grade === 'good'
+              ? cfg.bump.flightTimeGood
+              : cfg.bump.flightTimeBad;
+
+        newVelocity = solveBallisticVelocity(
+          ball.position,
+          { x: targetX, y: cfg.bump.targetY, z: targetZ },
+          ft,
+          ballCfg.gravity,
+          ballCfg.airDrag
+        );
+        newVelocity.y = Math.max(newVelocity.y, grade === 'bad' ? 6.8 : 8.8);
+        newSpin = { x: -playerSide * 3, y: jitterX * 2, z: 0 };
+      }
+    } else if (sendOverNet) {
       const spread = grade === 'perfect' ? 0.35 : grade === 'good' ? 0.95 : 2.2;
       const target: Vec3 = {
         x: clamp(

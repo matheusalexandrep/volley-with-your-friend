@@ -739,7 +739,7 @@ export class TrainingSim {
       s.serveCharge = 0;
       p.touchCooldown = GAME_CONFIG.player.touchActionCooldown;
       p.lastAction = 'serve_underhand';
-      p.actionAnimTimer = 0.35;
+      p.actionAnimTimer = 0.42;
 
       const touchEvent: TouchEvent = {
         tick: s.tick,
@@ -871,7 +871,7 @@ export class TrainingSim {
           p.touchCooldown = GAME_CONFIG.player.touchActionCooldown;
           p.primaryBufferTimer = 0;
           p.lastAction = 'serve_underhand';
-          p.actionAnimTimer = 0.35;
+          p.actionAnimTimer = 0.42;
 
           const touchEvent: TouchEvent = {
             tick: s.tick,
@@ -971,7 +971,7 @@ export class TrainingSim {
         s.ball.velocity = vec3();
         p.primaryBufferTimer = 0;
         p.lastAction = 'spike';
-        p.actionAnimTimer = 0.45;
+        p.actionAnimTimer = 0;
 
         const useSlowMo = this.spikeSlowMoEnabled;
         const durationSec = useSlowMo

@@ -206,10 +206,11 @@ export class BallVisual {
   private readonly spikePreviewGroup: THREE.Group;
   private readonly spikePreviewRing: THREE.Mesh;
   private readonly spikePreviewDisc: THREE.Mesh;
-  private readonly trailMesh: THREE.Line;
-  private readonly trailPositions: Float32Array;
-  private readonly trailMaxPoints = 22;
-  private trailHistory: THREE.Vector3[] = [];
+  private readonly trailInst: THREE.InstancedMesh;
+  private readonly trailMat: THREE.MeshBasicMaterial;
+  private readonly trailDummy = new THREE.Object3D();
+  private readonly trailCount = 10;
+  private readonly trailHistory: THREE.Vector3[] = [];
   private readonly serveTossLine: THREE.Line;
   private readonly serveTossLinePositions: Float32Array;
   private readonly serveTossMaxPoints = 120;
@@ -235,18 +236,22 @@ export class BallVisual {
     this.ballMesh.receiveShadow = true;
     this.group.add(this.ballMesh);
 
-    // Soft radial ground contact shadow beneath the ball
+    // Soft radial ground contact shadow beneath the ball (z-fight-free via polygonOffset + renderOrder)
     this.ballShadow = new THREE.Mesh(
-      new THREE.PlaneGeometry(r * 3.9, r * 3.9),
+      new THREE.PlaneGeometry(r * 4.1, r * 4.1),
       new THREE.MeshBasicMaterial({
         map: getSoftShadowTexture(),
         transparent: true,
-        opacity: 0.72,
+        opacity: 0.78,
         depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
       })
     );
     this.ballShadow.rotation.x = -Math.PI / 2;
-    this.ballShadow.position.y = 0.015;
+    this.ballShadow.position.y = 0.018;
+    this.ballShadow.renderOrder = 2;
     this.group.add(this.ballShadow);
 
     // Predicted landing marker (high-contrast ring + shrinking inner fill + subtle vertical beacon)
@@ -258,10 +263,14 @@ export class BallVisual {
         opacity: 0.96,
         side: THREE.DoubleSide,
         depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -5,
+        polygonOffsetUnits: -5,
       })
     );
     this.landingOuterRing.rotation.x = -Math.PI / 2;
     this.landingOuterRing.position.y = 0.03;
+    this.landingOuterRing.renderOrder = 3;
 
     this.landingInnerDisc = new THREE.Mesh(
       new THREE.CircleGeometry(0.5, 24),
@@ -271,10 +280,14 @@ export class BallVisual {
         opacity: 0.42,
         side: THREE.DoubleSide,
         depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
       })
     );
     this.landingInnerDisc.rotation.x = -Math.PI / 2;
     this.landingInnerDisc.position.y = 0.026;
+    this.landingInnerDisc.renderOrder = 2;
 
     // Subtle vertical light beacon above landing point when ball is incoming to our court
     this.landingBeacon = new THREE.Mesh(
@@ -484,20 +497,37 @@ export class BallVisual {
     this.spikePreviewGroup.visible = false;
     this.group.add(this.spikePreviewGroup);
 
-    // Ball motion trail for spikes & fast serves
-    this.trailPositions = new Float32Array(this.trailMaxPoints * 3);
-    const trailGeo = new THREE.BufferGeometry();
-    trailGeo.setAttribute('position', new THREE.BufferAttribute(this.trailPositions, 3));
-    this.trailMesh = new THREE.Line(
-      trailGeo,
-      new THREE.LineBasicMaterial({
-        color: 0xffe066,
-        transparent: true,
-        opacity: 0.72,
-      })
+    // Ensure every ground reticle/marker uses polygonOffset & renderOrder so ZERO z-fighting occurs against sand/lines
+    for (const grp of [this.aimReticle, this.setReticle, this.spikePreviewGroup]) {
+      grp.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.renderOrder = 4;
+          const m = obj.material as THREE.Material;
+          m.polygonOffset = true;
+          m.polygonOffsetFactor = -6;
+          m.polygonOffsetUnits = -6;
+        }
+      });
+    }
+
+    // Tapered Cartoon 3D motion trail for spikes & fast serves (1 InstancedMesh draw call, zero per-frame alloc!)
+    this.trailMat = new THREE.MeshBasicMaterial({
+      color: 0xffe066,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+    });
+    this.trailInst = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(r * 0.85, 8, 6),
+      this.trailMat,
+      this.trailCount
     );
-    this.trailMesh.frustumCulled = false;
-    this.group.add(this.trailMesh);
+    this.trailInst.frustumCulled = false;
+    this.trailInst.visible = false;
+    this.group.add(this.trailInst);
+    for (let i = 0; i < this.trailCount; i++) {
+      this.trailHistory.push(new THREE.Vector3());
+    }
 
     // Dashed preview trajectory for vertical serve toss (height + location preview before launching)
     this.serveTossLinePositions = new Float32Array(this.serveTossMaxPoints * 3);
@@ -555,13 +585,8 @@ export class BallVisual {
       this.landingGroup.visible = true;
       this.landingGroup.position.set(pred.landingPos.x, 0, pred.landingPos.z);
 
-      // Color depends on whose side it lands on (+ out-of-bounds cue)
-      let colorHex = 0x12b886; // Green/teal = our team's ball
-      if (!pred.inBounds) {
-        colorHex = 0xfab005; // Amber = predicted OUT
-      } else if (pred.landingSide !== localSide) {
-        colorHex = 0xff5a5f; // Coral red = opponent's ball
-      }
+      // Color depends ONLY on whose side it lands on (never changes color for out-of-bounds!)
+      const colorHex = pred.landingSide === localSide ? 0x12b886 : 0xff5a5f;
 
       const outerMat = this.landingOuterRing.material as THREE.MeshBasicMaterial;
       const innerMat = this.landingInnerDisc.material as THREE.MeshBasicMaterial;
@@ -569,8 +594,8 @@ export class BallVisual {
       outerMat.color.setHex(colorHex);
       innerMat.color.setHex(colorHex);
       beaconMat.color.setHex(colorHex);
-      // Show subtle vertical beacon when ball is headed to our side so landing spot pops immediately
-      this.landingBeacon.visible = pred.landingSide === localSide && pred.inBounds;
+      // Show subtle vertical beacon when ball is headed to our side (same whether IN or OUT!)
+      this.landingBeacon.visible = pred.landingSide === localSide;
       beaconMat.opacity = 0.16 + Math.max(0, Math.min(0.28, (1.4 - pred.timeToLand) * 0.22));
 
       // Inner disc grows as ball gets closer to landing!
@@ -654,23 +679,17 @@ export class BallVisual {
       this.aimReticle.position.set(state.serveAimTarget.x, 0, state.serveAimTarget.z);
       const s = 1.0 + Math.sin(state.elapsedSec * 6) * 0.06;
       this.aimReticle.scale.set(s, 1, s);
-      const inCourt =
-        Math.abs(state.serveAimTarget.x) <= GAME_CONFIG.court.halfWidth &&
-        Math.abs(state.serveAimTarget.z) <= GAME_CONFIG.court.halfLength;
-      setCursorColor(inCourt ? 0x00d9ff : 0xff3b30);
+      setCursorColor(0x00d9ff);
     } else if (
       state.phase === 'rally' &&
       !localPlayer.setCharging &&
       !isLocalChargingSpike &&
       liveAim
     ) {
-      // Always show crisp mouse marker directly under cursor on EITHER own side or enemy side!
+      // Always show crisp mouse marker directly under cursor with consistent color (never reveals OUT)
       this.aimReticle.visible = true;
       this.aimReticle.position.set(liveAim.cursorWorldX, 0, liveAim.cursorWorldZ);
-      const inCourt =
-        Math.abs(liveAim.cursorWorldX) <= GAME_CONFIG.court.halfWidth &&
-        Math.abs(liveAim.cursorWorldZ) <= GAME_CONFIG.court.halfLength;
-      setCursorColor(inCourt ? 0x00d9ff : 0xff3b30);
+      setCursorColor(0x00d9ff);
       const s = 0.96 + Math.sin(performance.now() * 0.01) * 0.04;
       this.aimReticle.scale.set(s, 1, s);
     } else {
@@ -708,7 +727,6 @@ export class BallVisual {
     if (sc) {
       const isAttacker = sc.playerId === localPlayerId;
       let targetLanding = sc.predictedLanding;
-      let targetInBounds = sc.predictedInBounds;
 
       // For the local attacker, compute landing spot at 0ms directly from live mouse aim (instant online & offline!)
       if (isAttacker && liveAim) {
@@ -723,7 +741,6 @@ export class BallVisual {
           state.tick
         );
         targetLanding = livePreview.predictedLanding;
-        targetInBounds = livePreview.predictedInBounds;
       }
 
       this.spikePreviewGroup.visible = true;
@@ -734,10 +751,9 @@ export class BallVisual {
         sc.power >= spikeCfg.spikeGoldZoneStart &&
         sc.power <= spikeCfg.spikeGoldZoneEnd;
 
-      let previewHex = 0x00d9ff; // Same crisp electric-cyan IN-BOUNDS tone
-      if (!targetInBounds) {
-        previewHex = isAttacker ? 0xff3b30 : 0xfab005; // Bright red OUT warning
-      } else if (isAttacker && inGold) {
+      // Keep marker color consistent regardless of IN/OUT (never spoil out-of-bounds!)
+      let previewHex = 0x00d9ff;
+      if (isAttacker && inGold) {
         previewHex = 0xffe066; // Gold Zone!
       } else if (!isAttacker) {
         previewHex = 0xff4d4f; // High-contrast danger ring on defender's sand
@@ -755,12 +771,12 @@ export class BallVisual {
       const pulse = 0.96 + Math.sin(performance.now() * 0.018) * 0.1 + sc.power * 0.22;
       this.spikePreviewGroup.scale.set(pulse, 1, pulse);
 
-      // Show vertical beacon at predicted spike landing spot immediately so both sides see it before the ball leaves!
+      // Show vertical beacon at predicted spike landing spot (same whether IN or OUT!)
       this.landingGroup.visible = true;
       this.landingGroup.position.set(targetLanding.x, 0, targetLanding.z);
       this.landingOuterRing.visible = false;
       this.landingInnerDisc.visible = false;
-      this.landingBeacon.visible = targetInBounds;
+      this.landingBeacon.visible = true;
       const bMat = this.landingBeacon.material as THREE.MeshBasicMaterial;
       bMat.color.setHex(previewHex);
       bMat.opacity = 0.36;
@@ -768,7 +784,7 @@ export class BallVisual {
       // Opponent bot is airborne choosing a spike spot -> immediately show ground pointer BEFORE ball leaves!
       this.spikePreviewGroup.visible = true;
       this.spikePreviewGroup.position.set(incoming.landingPos.x, 0, incoming.landingPos.z);
-      const warnHex = incoming.inBounds ? 0xff4d4f : 0xfab005;
+      const warnHex = 0xff4d4f;
       const ringMat = this.spikePreviewRing.material as THREE.MeshBasicMaterial;
       const discMat = this.spikePreviewDisc.material as THREE.MeshBasicMaterial;
       ringMat.color.setHex(warnHex);
@@ -785,30 +801,49 @@ export class BallVisual {
       this.landingInnerDisc.visible = true;
     }
 
-    // Motion trail on high-speed balls
+    // Pooled tapered cartoon comet trail on fast spikes, serves, and crisp sets (zero GC allocations!)
     const speed = Math.hypot(ball.velocity.x, ball.velocity.y, ball.velocity.z);
-    if (ball.inPlay && speed > 11.5) {
-      this.trailHistory.unshift(new THREE.Vector3(ball.position.x, ball.position.y, ball.position.z));
-      if (this.trailHistory.length > this.trailMaxPoints) {
-        this.trailHistory.pop();
+    const isPowerHit = ball.lastTouchType === 'spike' || ball.lastTouchType === 'serve_jump';
+    const isSetHit = ball.lastTouchType === 'set';
+    const trailThreshold = isPowerHit ? 9.5 : isSetHit ? 10.2 : 11.8;
+
+    if (ball.inPlay && speed > trailThreshold) {
+      if (!this.trailInst.visible) {
+        for (let i = 0; i < this.trailCount; i++) {
+          this.trailHistory[i].set(ball.position.x, ball.position.y, ball.position.z);
+        }
+      } else {
+        for (let i = this.trailCount - 1; i > 0; i--) {
+          this.trailHistory[i].copy(this.trailHistory[i - 1]);
+        }
+        this.trailHistory[0].set(ball.position.x, ball.position.y, ball.position.z);
       }
-      for (let i = 0; i < this.trailMaxPoints; i++) {
-        const pt = this.trailHistory[Math.min(i, this.trailHistory.length - 1)];
-        this.trailPositions[i * 3] = pt.x;
-        this.trailPositions[i * 3 + 1] = pt.y;
-        this.trailPositions[i * 3 + 2] = pt.z;
+
+      const speedBoost = Math.min(1.22, 0.82 + Math.max(0, speed - trailThreshold) / 28);
+      for (let i = 0; i < this.trailCount; i++) {
+        const pt = this.trailHistory[i];
+        const t = 1 - i / this.trailCount;
+        const sc = Math.max(0.1, t * t * 0.9 * speedBoost);
+        this.trailDummy.position.copy(pt);
+        this.trailDummy.scale.setScalar(sc);
+        this.trailDummy.updateMatrix();
+        this.trailInst.setMatrixAt(i, this.trailDummy.matrix);
       }
-      this.trailMesh.geometry.attributes.position.needsUpdate = true;
-      this.trailMesh.visible = true;
-      const mat = this.trailMesh.material as THREE.LineBasicMaterial;
-      mat.color.setHex(
-        ball.lastTouchType === 'spike' || ball.lastTouchType === 'serve_jump'
-          ? 0xff6b6b
-          : 0xffe066
-      );
+      this.trailInst.instanceMatrix.needsUpdate = true;
+      this.trailInst.visible = true;
+      if (isPowerHit) {
+        const isBlazing = speed > 24.5;
+        this.trailMat.color.setHex(isBlazing ? 0xff6b2b : 0xff922b);
+        this.trailMat.opacity = isBlazing ? 0.76 : 0.64;
+      } else if (isSetHit) {
+        this.trailMat.color.setHex(0x99e9f2);
+        this.trailMat.opacity = 0.36;
+      } else {
+        this.trailMat.color.setHex(0xffe066);
+        this.trailMat.opacity = 0.48;
+      }
     } else {
-      this.trailHistory = [];
-      this.trailMesh.visible = false;
+      this.trailInst.visible = false;
     }
   }
 
@@ -825,5 +860,7 @@ export class BallVisual {
   public dispose(): void {
     this.ballTexture.dispose();
     this.ballBumpTexture.dispose();
+    this.trailInst.geometry.dispose();
+    this.trailMat.dispose();
   }
 }

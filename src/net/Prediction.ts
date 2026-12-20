@@ -178,6 +178,8 @@ export class LocalPredictor {
       this.predicted.diveTimer = replayed.diveTimer;
       this.predicted.diveRecoveryTimer = replayed.diveRecoveryTimer;
       this.predicted.diveCooldownTimer = replayed.diveCooldownTimer;
+      this.predicted.diveDirX = replayed.diveDirX;
+      this.predicted.diveDirZ = replayed.diveDirZ;
       this.predicted.touchCooldown = replayed.touchCooldown;
       this.predicted.isBlocking = replayed.isBlocking;
     }

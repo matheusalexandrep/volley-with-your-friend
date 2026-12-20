@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GAME_CONFIG } from '../game/config';
 import type { MatchState, Vec3 } from '../game/types';
+import { getDiveContactCenter } from '../sim/TouchSystem';
 
 /**
  * 3D visualizers toggled via F1:
@@ -102,7 +103,8 @@ export class DebugOverlay3D {
           : p.isGrounded
             ? GAME_CONFIG.touch.groundReach
             : GAME_CONFIG.touch.airReach;
-      ring.position.set(p.position.x, p.position.y + 0.06, p.position.z);
+      const ringCenter = p.diveTimer > 0 ? getDiveContactCenter(p) : p.position;
+      ring.position.set(ringCenter.x, p.position.y + 0.06, ringCenter.z);
       ring.scale.set(reach, 1, reach);
 
       let box = this.blockBoxes.get(p.id);

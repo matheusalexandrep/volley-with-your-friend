@@ -180,7 +180,7 @@ describe('Regras Oficiais — Seção 4 (Ações de Jogo e Toques)', () => {
     expect(s.score.B).toBe(1);
   });
 
-  it('permite múltiplos contatos rápidos na mesma ação defensiva do 1º toque, mas mantém falta de 2 toques nos demais', () => {
+  it('impede que o mesmo jogador toque duas vezes seguidas na bola (bloqueia novo contato até outro jogador tocar)', () => {
     const sim = makeSim();
     const s = sim.state;
     const p = s.players.find((pl) => pl.id === 'A-0')!;
@@ -195,27 +195,33 @@ describe('Regras Oficiais — Seção 4 (Ações de Jogo e Toques)', () => {
     p.position = { x: 0, y: 0, z: 5.0 };
     p.touchCooldown = 0;
     s.ball.position = { x: 0.1, y: 1.1, z: 5.0 };
-    s.ball.velocity = { x: 0, y: -4.0, z: 18.0 }; // hard attack!
+    s.ball.velocity = { x: 0, y: -4.0, z: 18.0 };
 
-    // 1st defensive contact opens rapid multi-contact exception window
+    // 1st touch by A-0 registers cleanly
     const ev1 = sim.step(new Map([['A-0', { ...createEmptyInput(), primaryAction: true }]]), DT);
-    expect(ev1.some((e) => e.type === 'touch')).toBe(true);
+    expect(ev1.some((e) => e.type === 'touch' && e.touch?.playerId === 'A-0')).toBe(true);
     expect(s.teamTouchCount).toBe(1);
-    expect(s.firstTouchHardDefenseWindow).toBeGreaterThan(0);
+    expect(s.lastTouchPlayerId).toBe('A-0');
 
-    // Rapid 2nd contact by SAME player within window -> ALLOWED & stays 1st touch!
+    // Immediate retry by SAME player (ground or airborne spike) -> IMPOSSIBLE to touch again, no double_touch fault!
     p.touchCooldown = 0;
     s.ball.position = { x: 0.1, y: 1.15, z: 5.0 };
+    s.ball.velocity = { x: 0, y: -0.5, z: 0 };
     const ev2 = sim.step(new Map([['A-0', { ...createEmptyInput(), primaryAction: true }]]), DT);
-    expect(ev2.some((e) => e.type === 'touch')).toBe(true);
+    expect(ev2.some((e) => e.type === 'touch')).toBe(false);
+    expect(ev2.some((e) => e.type === 'point' && e.point?.reason === 'double_touch')).toBe(false);
     expect(s.teamTouchCount).toBe(1);
     expect(s.phase).toBe('rally');
 
-    // A 3rd contact by the same player -> DOUBLE TOUCH fault!
+    // Airborne spike attempt by SAME player -> also locked out (no spike_timing, no spike_miss, no double_touch)
+    p.position = { x: 0, y: 1.0, z: 1.5 };
+    p.isGrounded = false;
     p.touchCooldown = 0;
-    s.ball.position = { x: 0.1, y: 1.15, z: 5.0 };
+    s.ball.position = getSpikeHandPosition(p, 1);
+    s.ball.velocity = { x: 0, y: 0, z: 0 };
     const ev3 = sim.step(new Map([['A-0', { ...createEmptyInput(), primaryAction: true }]]), DT);
-    expect(ev3.some((e) => e.type === 'point' && e.point?.reason === 'double_touch')).toBe(true);
+    expect(ev3.some((e) => e.type === 'spike_timing' || e.type === 'touch' || e.type === 'point')).toBe(false);
+    expect(s.spikeCharge).toBeNull();
   });
 
   it('marca BOLA CARREGADA quando o jogador retém a bola nas mãos por tempo excessivo', () => {
@@ -331,6 +337,51 @@ describe('Regras Oficiais — Seção 5 (O Saque)', () => {
     const evs = sim.step(new Map([['A-0', { ...createEmptyInput(), primaryHeld: false, aimX: 0 }]]), DT);
     expect(evs.some((e) => e.type === 'point' && e.point?.reason === 'screening')).toBe(true);
     expect(s.score.B).toBe(1);
+  });
+
+  it('impede que companheiros do time sacador levantem ou toquem na bola do próprio saque antes de cruzar a rede', () => {
+    const sim = makeSim({ teamFormat: 2 });
+    const s = sim.state;
+    const server = s.players.find((p) => p.id === 'A-0')!;
+    const mate = s.players.find((p) => p.id === 'A-1')!;
+    mate.controller = 'remote';
+
+    // Simulate serve already struck by A-0, flying across Team A's court directly over teammate A-1
+    s.phase = 'rally';
+    s.servingTeam = 'A';
+    s.currentSideTeam = 'A';
+    s.teamTouchCount = 1;
+    s.lastTouchPlayerId = server.id;
+    s.ball.inPlay = true;
+    s.ball.isServeBall = true;
+    s.ball.crossedNetSinceServe = false;
+    s.ball.lastTouchedByTeam = 'A';
+    s.ball.lastTouchedByPlayerId = server.id;
+    s.ball.lastTouchType = 'serve_underhand';
+
+    mate.position = { x: 0, y: 0, z: 4.0 };
+    mate.touchCooldown = 0;
+    s.ball.position = { x: 0, y: 1.75, z: 4.0 };
+    s.ball.velocity = { x: 0, y: 5.5, z: -12.0 };
+
+    // Teammate tries to set (secondary), bump (primary), and dive right under the serve ball -> MUST NOT touch!
+    const evs = sim.step(
+      new Map([
+        [
+          'A-1',
+          {
+            ...createEmptyInput(),
+            primaryAction: true,
+            secondaryAction: true,
+            dive: true,
+          },
+        ],
+      ]),
+      DT
+    );
+    expect(evs.some((e) => e.type === 'touch')).toBe(false);
+    expect(s.ball.velocity.z).toBeLessThan(-10.0); // Serve keeps flying cleanly toward opponent court!
+    expect(s.ball.lastTouchType).toBe('serve_underhand');
   });
 });
 

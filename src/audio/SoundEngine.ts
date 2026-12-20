@@ -1,4 +1,6 @@
+import { GAME_CONFIG } from '../game/config';
 import type { SimEvent, TeamId, TimingGrade, TouchType } from '../game/types';
+import type { CrowdMatchEvent, MatchEventBus } from '../render/MatchEventBus';
 
 /**
  * Pure Web Audio API sound synthesizer for beach volleyball impacts,
@@ -49,6 +51,41 @@ export class SoundEngine {
 
   public unlock(): void {
     this.ensureContext();
+  }
+
+  /** Subscribes procedural crowd audio (murmurs, oohs, claps, cheers, mild boos & ovations) to MatchEventBus */
+  public attachCrowdEventBus(
+    bus: MatchEventBus,
+    getLocalTeam: () => TeamId
+  ): () => void {
+    return bus.subscribe((ev) => this.handleCrowdEvent(ev, getLocalTeam()));
+  }
+
+  public handleCrowdEvent(ev: CrowdMatchEvent, localTeam: TeamId): void {
+    if (this.volume <= 0.001) return;
+    if (ev.type === 'serve_prep') {
+      // Soft anticipatory crowd hush/murmur before serve
+      this.playCrowdMurmur(0.55, 0.03 + ev.intensity * 0.025, 580);
+    } else if (ev.type === 'rally_long') {
+      // Tense rising crowd buzz during long rallies
+      this.playCrowdMurmur(0.85, 0.045 + ev.intensity * 0.045, ev.tier === 2 ? 920 : 720);
+    } else if (ev.type === 'spectacular_play') {
+      // Surprised "Ooooh / Uau!" formant swell + quick applause burst
+      this.playCrowdWow(ev.intensity);
+    } else if (ev.type === 'point') {
+      const homeWon = ev.winner === localTeam;
+      if (homeWon) {
+        this.playCrowdCheer(ev.intensity, ev.isBigPlay || ev.isMatchPointNext);
+      } else {
+        this.playCrowdGroan(ev.intensity, ev.isError);
+      }
+    } else if (ev.type === 'wave') {
+      this.playCrowdWave(ev.intensity);
+    } else if (ev.type === 'rhythmic_clap') {
+      this.playCrowdRhythmicClaps(ev.durationSec, ev.intensity);
+    } else if (ev.type === 'set_end' || ev.type === 'match_end') {
+      this.playStandingOvation(ev.type === 'match_end');
+    }
   }
 
   public setVolume(vol: number): void {
@@ -303,11 +340,9 @@ export class SoundEngine {
     }
   }
 
-  private playPointScore(humanWon: boolean, exciting: boolean): void {
+  private playPointScore(humanWon: boolean, _exciting: boolean): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
-
-    this.playNoiseBurst(exciting ? 0.75 : 0.45, exciting ? 950 : 750, exciting ? 0.14 : 0.08, true);
 
     if (humanWon) {
       this.playTone(523.25, 523.25, 0.12, 0.11, 'triangle', 0);
@@ -317,6 +352,119 @@ export class SoundEngine {
       this.playTone(392.0, 349.23, 0.14, 0.09, 'triangle', 0);
       this.playTone(311.13, 261.63, 0.24, 0.09, 'triangle', 0.13);
     }
+  }
+
+  private playCrowdMurmur(dur: number, gainVal: number, centerFreq: number): void {
+    this.playNoiseBurst(dur, centerFreq, gainVal, true);
+  }
+
+  private playCrowdWow(intensity: number): void {
+    const ctx = this.ensureContext();
+    const out = this.getOutputNode();
+    if (!ctx || !out) return;
+    // Warm rising-falling vocal "Ooooh!" formant swell + scattered claps
+    this.playSweptNoiseBurst(0.62, 520, 980, 460, 0.065 + intensity * 0.055);
+    this.playTone(290, 440, 0.24, 0.028 * intensity, 'sine', 0.02);
+    this.playClapBurst(3, 0.11, 0.045 + intensity * 0.035, 0.18);
+  }
+
+  private playCrowdCheer(intensity: number, bigPlay: boolean): void {
+    const dur = (bigPlay ? 1.1 : 0.72) + intensity * 0.4;
+    const gain = Math.min(0.22, (bigPlay ? 0.11 : 0.075) + intensity * 0.085);
+    this.playSweptNoiseBurst(dur, 720, 1280, 820, gain);
+    this.playClapBurst(bigPlay ? 6 : 4, 0.095, 0.04 + intensity * 0.045, 0.08);
+  }
+
+  private playCrowdGroan(intensity: number, isError: boolean): void {
+    // Mild descending "Aaaah / Ooooh..." groan + subtle rival cheer in background
+    const gain = Math.min(0.14, (isError ? 0.075 : 0.055) + intensity * 0.045);
+    this.playSweptNoiseBurst(0.68, 620, 410, 290, gain);
+    this.playTone(320, 215, 0.36, 0.026 * intensity, 'sine', 0.03);
+  }
+
+  private playCrowdWave(intensity: number): void {
+    // Sweeping beach-crowd "Oooooolaaaa!" swell across the sidelines
+    this.playSweptNoiseBurst(1.15, 480, 1380, 520, 0.07 + intensity * 0.06);
+  }
+
+  private playCrowdRhythmicClaps(durationSec: number, intensity: number): void {
+    const cadence = GAME_CONFIG.npc.clapCadenceHz;
+    const interval = 1 / Math.max(1, cadence);
+    const count = Math.min(6, Math.max(3, Math.floor(durationSec / interval)));
+    this.playClapBurst(count, interval, 0.05 + intensity * 0.04, 0.05);
+  }
+
+  private playStandingOvation(isMatchOver: boolean): void {
+    const dur = isMatchOver ? 2.4 : 1.65;
+    this.playSweptNoiseBurst(dur, 780, 1420, 880, isMatchOver ? 0.18 : 0.14);
+    this.playClapBurst(isMatchOver ? 12 : 8, 0.14, isMatchOver ? 0.085 : 0.065, 0.12);
+  }
+
+  private playClapBurst(count: number, stepSec: number, gainVal: number, startDelay = 0): void {
+    const ctx = this.ensureContext();
+    const out = this.getOutputNode();
+    if (!ctx || !out) return;
+    const baseT = ctx.currentTime + startDelay;
+
+    for (let i = 0; i < count; i++) {
+      const start = baseT + i * stepSec;
+      const dur = 0.055;
+      const sampleCount = Math.max(1, Math.floor(ctx.sampleRate * dur));
+      const buffer = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let s = 0; s < sampleCount; s++) {
+        data[s] = (Math.random() * 2 - 1) * Math.exp(-s / (sampleCount * 0.35));
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 1450 + (i % 3) * 180;
+      filter.Q.value = 1.1;
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(gainVal, start);
+      g.gain.exponentialRampToValueAtTime(0.001, start + dur);
+
+      src.connect(filter).connect(g).connect(out);
+      src.start(start);
+    }
+  }
+
+  private playSweptNoiseBurst(
+    dur: number,
+    freqStart: number,
+    freqPeak: number,
+    freqEnd: number,
+    gainVal: number
+  ): void {
+    const ctx = this.ensureContext();
+    const out = this.getOutputNode();
+    if (!ctx || !out) return;
+    const sampleCount = Math.max(1, Math.floor(ctx.sampleRate * dur));
+    const buffer = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < sampleCount; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    const t = ctx.currentTime;
+    filter.frequency.setValueAtTime(freqStart, t);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(80, freqPeak), t + dur * 0.38);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(80, freqEnd), t + dur);
+    filter.Q.value = 1.25;
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(gainVal, t + dur * 0.24);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+
+    src.connect(filter).connect(g).connect(out);
+    src.start(t);
   }
 
   private playSandWhoosh(): void {

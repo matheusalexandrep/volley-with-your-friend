@@ -26,8 +26,8 @@ describe('BotController & Headless Match Simulation', () => {
       let totalTouches = 0;
       let pointsScored = 0;
 
-      // Simulate up to 60 seconds at 60 Hz (exiting early once touches and a point occur)
-      for (let tick = 0; tick < 60 * 60; tick++) {
+      // Simulate up to 240 seconds at 60 Hz (exiting immediately once touches and a point occur)
+      for (let tick = 0; tick < 60 * 240; tick++) {
         const inputs = ai.computeInputs(sim.state, 1 / 60);
         const events = sim.step(inputs, 1 / 60);
         for (const ev of events) {

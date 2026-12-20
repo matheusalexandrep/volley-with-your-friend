@@ -17,6 +17,9 @@ import { BallVisual } from './BallMesh';
 import { BeachMap, type MapDefinition, type MapInstance } from './BeachMap';
 import { createBeachEnvironment } from './BeachTextures';
 import { DebugOverlay3D } from './DebugOverlay3D';
+import { MatchCrowdDirector, type MatchEventBus } from './MatchEventBus';
+import type { NpcFrameInput } from './NpcSystem';
+import type { PlayerAnimContext } from './PlayerAnimator';
 import { PlayerMesh } from './PlayerMesh';
 
 interface Particle {
@@ -51,6 +54,17 @@ export class SceneRenderer {
   private readonly sunLight: THREE.DirectionalLight;
   private envTexture: THREE.Texture | null = null;
   private mapInstance: MapInstance;
+  private readonly crowdDirector = new MatchCrowdDirector();
+  private lastMatchState: MatchState | null = null;
+  private readonly cameraForwardTmp = new THREE.Vector3(0, 0, -1);
+  private readonly npcFrameReusable: NpcFrameInput = {
+    timeSec: 0,
+    ballPos: { x: 0, y: 1.8, z: 0 },
+    ballInPlay: false,
+    playerPositions: [],
+    cameraPos: { x: 0, y: 6.4, z: 15 },
+    cameraForward: { x: 0, y: -0.25, z: -0.96 },
+  };
   private readonly ballVisual: BallVisual;
   private readonly playerMeshes = new Map<string, PlayerMesh>();
   private readonly playerTeams = new Map<string, TeamId>();
@@ -75,6 +89,7 @@ export class SceneRenderer {
   private currentFov: number = GAME_CONFIG.camera.fov;
   private shakeTimer = 0;
   private shakeIntensity = 0;
+  private cameraLandingDip = 0;
   private crowdExcitement = 0;
   private elapsedMenuSec = 0;
   private quality: GraphicsQuality = 'low';
@@ -97,35 +112,41 @@ export class SceneRenderer {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    // Soft coastal horizon mist blending ocean, islands & sky without washing out the court
-    this.scene.fog = new THREE.FogExp2(0xdaf3fb, 0.0036);
+    // Atmospheric coastal haze seamlessly matched to sky horizon & ocean fade (#c4eefb)
+    this.scene.fog = new THREE.FogExp2(0xc4eefb, 0.0042);
 
     this.camera = new THREE.PerspectiveCamera(
       GAME_CONFIG.camera.fov,
       (container.clientWidth || window.innerWidth) / Math.max(1, container.clientHeight || window.innerHeight),
-      0.1,
-      260
+      0.45,
+      300
     );
 
     // Warm sunny beach hemisphere bounce (crisp sky cyan above, golden sunlit sand below)
-    this.hemiLight = new THREE.HemisphereLight(0xbbefff, 0xf5d29c, 1.02);
+    this.hemiLight = new THREE.HemisphereLight(0xb5eeff, 0xf2cb8e, 1.0);
     this.scene.add(this.hemiLight);
 
-    // Primary golden beach sunlight with smooth soft shadows (enabled in medium/high)
-    this.sunLight = new THREE.DirectionalLight(0xfff6dd, 1.38);
-    this.sunLight.position.set(16, 27, 14);
+    // Primary golden beach sunlight angled from front-right-above (lights faces in customizer + both court sides!)
+    this.sunLight = new THREE.DirectionalLight(0xfff5d8, 1.42);
+    this.sunLight.position.set(22, 30, 16);
     this.sunLight.castShadow = false;
     this.sunLight.shadow.camera.left = -22;
     this.sunLight.shadow.camera.right = 22;
     this.sunLight.shadow.camera.top = 22;
     this.sunLight.shadow.camera.bottom = -22;
     this.sunLight.shadow.camera.near = 2;
-    this.sunLight.shadow.camera.far = 72;
-    this.sunLight.shadow.bias = -0.0004;
-    this.sunLight.shadow.normalBias = 0.025;
+    this.sunLight.shadow.camera.far = 84;
+    this.sunLight.shadow.bias = -0.0006;
+    this.sunLight.shadow.normalBias = 0.035;
     this.scene.add(this.sunLight);
 
+    // Lightweight zero-shadow coastal sky rim/fill from the ocean side so characters pop cleanly from BOTH Team A & B!
+    const coastalFill = new THREE.DirectionalLight(0xb3eeff, 0.48);
+    coastalFill.position.set(-20, 16, -28);
+    this.scene.add(coastalFill);
+
     this.mapInstance = mapDef.build(this.scene);
+    this.mapInstance.attachEventBus?.(this.crowdDirector.bus);
 
     this.ballVisual = new BallVisual();
     this.scene.add(this.ballVisual.group);
@@ -144,13 +165,13 @@ export class SceneRenderer {
     }
     const dpr = window.devicePixelRatio || 1;
     if (quality === 'low') {
-      // Fast low-overhead path: 0.9x max pixel ratio, no shadow map pass, no PMREM IBL, no CSS blur readbacks
-      this.renderer.setPixelRatio(Math.min(dpr, 0.9));
+      // Crisp 1x pixel ratio (now blazing fast thanks to InstancedMesh draw-call cuts!), no shadow pass, no PMREM
+      this.renderer.setPixelRatio(Math.min(dpr, 1.0));
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
       this.scene.environment = null;
-      this.hemiLight.intensity = 1.04;
-      this.sunLight.intensity = 1.38;
+      this.hemiLight.intensity = 1.02;
+      this.sunLight.intensity = 1.42;
     } else if (quality === 'medium') {
       if (!this.envTexture) {
         this.envTexture = createBeachEnvironment(this.renderer);
@@ -186,6 +207,10 @@ export class SceneRenderer {
     this.ballVisual.setQuality(quality);
   }
 
+  public getCrowdEventBus(): MatchEventBus {
+    return this.crowdDirector.bus;
+  }
+
   public resetEntities(): void {
     for (const pm of this.playerMeshes.values()) {
       this.scene.remove(pm.root);
@@ -194,6 +219,8 @@ export class SceneRenderer {
     this.playerMeshes.clear();
     this.playerTeams.clear();
     this.sprintDustCooldown.clear();
+    this.lastMatchState = null;
+    this.crowdDirector.reset();
   }
 
   public spawnBurst(
@@ -317,6 +344,7 @@ export class SceneRenderer {
   }
 
   public handleEvents(events: SimEvent[]): void {
+    this.crowdDirector.processSimEvents(events, this.lastMatchState);
     for (const ev of events) {
       if (ev.type === 'touch' && ev.touch) {
         const col =
@@ -349,11 +377,21 @@ export class SceneRenderer {
             0.72
           );
         }
-        // Camera shake proportional to spike & serve-spike power!
+        // Camera shake proportional to spike, jump-serve, and roof-block impacts!
         if (isSpike && ev.touch.grade !== 'bad') {
           const pwr = ev.touch.power ?? ev.intensity ?? 0.5;
-          this.shakeIntensity = (0.12 + pwr * 0.42) * (ev.touch.goldBonus ? 1.35 : 1.0);
+          const baseServe = ev.touch.touchType === 'serve_jump' ? GAME_CONFIG.camera.serveShakeIntensity : 0.14;
+          this.shakeIntensity = Math.max(
+            this.shakeIntensity,
+            (baseServe + pwr * 0.4) * (ev.touch.goldBonus ? 1.35 : 1.0)
+          );
           this.shakeTimer = 0.26;
+        } else if (ev.touch.touchType === 'block' && ev.touch.grade !== 'bad') {
+          this.shakeIntensity = Math.max(this.shakeIntensity, GAME_CONFIG.camera.blockShakeIntensity);
+          this.shakeTimer = Math.max(this.shakeTimer, 0.18);
+        } else if (ev.touch.touchType === 'serve_underhand' && ev.touch.grade === 'perfect') {
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.08);
+          this.shakeTimer = Math.max(this.shakeTimer, 0.14);
         }
       } else if (ev.type === 'dive' && ev.position) {
         this.spawnBurst({ x: ev.position.x, y: 0.14, z: ev.position.z }, 0xf3d5a5, 11, 3.6, 'sand');
@@ -444,7 +482,22 @@ export class SceneRenderer {
 
   public renderMenuBackdrop(dt: number, showLocalCharacter = false): void {
     this.elapsedMenuSec += dt;
-    this.mapInstance.update(this.elapsedMenuSec, 0.12);
+    this.camera.getWorldDirection(this.cameraForwardTmp);
+    this.npcFrameReusable.timeSec = this.elapsedMenuSec;
+    this.npcFrameReusable.ballPos = { x: 0, y: 1.8, z: 0 };
+    this.npcFrameReusable.ballInPlay = false;
+    this.npcFrameReusable.playerPositions.length = 0;
+    this.npcFrameReusable.cameraPos = {
+      x: this.camera.position.x,
+      y: this.camera.position.y,
+      z: this.camera.position.z,
+    };
+    this.npcFrameReusable.cameraForward = {
+      x: this.cameraForwardTmp.x,
+      y: this.cameraForwardTmp.y,
+      z: this.cameraForwardTmp.z,
+    };
+    this.mapInstance.update(this.elapsedMenuSec, 0.12, this.npcFrameReusable, dt);
     this.ballVisual.group.visible = false;
     for (const pm of this.playerMeshes.values()) pm.root.visible = false;
 
@@ -499,7 +552,22 @@ export class SceneRenderer {
     focus: 'full' | 'head'
   ): void {
     this.elapsedMenuSec += dt;
-    this.mapInstance.update(this.elapsedMenuSec, 0.08);
+    this.camera.getWorldDirection(this.cameraForwardTmp);
+    this.npcFrameReusable.timeSec = this.elapsedMenuSec;
+    this.npcFrameReusable.ballPos = { x: 0, y: 1.6, z: 4.8 };
+    this.npcFrameReusable.ballInPlay = false;
+    this.npcFrameReusable.playerPositions.length = 0;
+    this.npcFrameReusable.cameraPos = {
+      x: this.camera.position.x,
+      y: this.camera.position.y,
+      z: this.camera.position.z,
+    };
+    this.npcFrameReusable.cameraForward = {
+      x: this.cameraForwardTmp.x,
+      y: this.cameraForwardTmp.y,
+      z: this.cameraForwardTmp.z,
+    };
+    this.mapInstance.update(this.elapsedMenuSec, 0.08, this.npcFrameReusable, dt);
     this.ballVisual.group.visible = false;
     for (const pm of this.playerMeshes.values()) pm.root.visible = false;
 
@@ -511,11 +579,11 @@ export class SceneRenderer {
     const isHead = focus === 'head';
     // Shift camera/lookAt slightly right (+X) so the character sits centered in the left showcase space
     const desiredPos = isHead
-      ? new THREE.Vector3(0.55, 1.66, 6.55)
-      : new THREE.Vector3(0.95, 1.38, 8.25);
+      ? new THREE.Vector3(0.52, 1.66, 6.5)
+      : new THREE.Vector3(0.95, 1.32, 8.15);
     const desiredLook = isHead
-      ? new THREE.Vector3(0.45, 1.56, 4.8)
-      : new THREE.Vector3(0.75, 0.96, 4.8);
+      ? new THREE.Vector3(0.42, 1.61, 4.8)
+      : new THREE.Vector3(0.75, 0.94, 4.8);
     const desiredFov = isHead ? 36 : 40;
 
     const smooth = 1 - Math.exp(-8 * Math.max(0.001, dt));
@@ -618,7 +686,8 @@ export class SceneRenderer {
     const setTargetX = isServePrep
       ? Math.max(-1, Math.min(1, (worldX / maxSetX) * localSide))
       : Math.max(-1, Math.min(1, (worldX / maxSetX) * localSide * sensitivity));
-    const setTargetZ = isServePrep
+    const cursorOnOwnSide = hitGround && ray.direction.y < -0.02 && rawCursorZ * localSide > 0;
+    const rawSetTargetZ = isServePrep
       ? Math.max(
           0,
           Math.min(1, (ownZMag - srvCfg.tossMinZFromNet) / (maxServeZ - srvCfg.tossMinZFromNet))
@@ -627,6 +696,12 @@ export class SceneRenderer {
           0,
           Math.min(1, (ownZMag - setCfg.minNetZ) / (setCfg.maxOwnZ - setCfg.minNetZ))
         );
+    // Keep a clean >0 sentinel whenever pointer is on own side during rally (0 strictly means opponent court)
+    const setTargetZ = isServePrep
+      ? rawSetTargetZ
+      : cursorOnOwnSide
+        ? Math.max(0.01, rawSetTargetZ)
+        : 0;
 
     const maxCursorX = isServePrep ? Math.max(maxAimX, maxSetX) : maxAimX;
     const maxCursorZ = isServePrep ? maxServeZ : maxDepthZ;
@@ -658,10 +733,31 @@ export class SceneRenderer {
   ): void {
     const simDt = realDt * timeScale;
     this.localPlayerIdLast = localPlayerId;
+    this.lastMatchState = state;
     if (this.previewMesh) this.previewMesh.root.visible = false;
     this.ballVisual.group.visible = true;
     this.crowdExcitement = Math.max(0, this.crowdExcitement - simDt * 0.55);
-    this.mapInstance.update(state.elapsedSec, this.crowdExcitement);
+    this.crowdDirector.updateFromState(state, simDt);
+
+    this.camera.getWorldDirection(this.cameraForwardTmp);
+    this.npcFrameReusable.timeSec = state.elapsedSec;
+    this.npcFrameReusable.ballPos = state.ball.position;
+    this.npcFrameReusable.ballInPlay = state.ball.inPlay;
+    this.npcFrameReusable.playerPositions.length = 0;
+    for (const pl of state.players) {
+      this.npcFrameReusable.playerPositions.push(pl.position);
+    }
+    this.npcFrameReusable.cameraPos = {
+      x: this.camera.position.x,
+      y: this.camera.position.y,
+      z: this.camera.position.z,
+    };
+    this.npcFrameReusable.cameraForward = {
+      x: this.cameraForwardTmp.x,
+      y: this.cameraForwardTmp.y,
+      z: this.cameraForwardTmp.z,
+    };
+    this.mapInstance.update(state.elapsedSec, this.crowdExcitement, this.npcFrameReusable, realDt);
 
     // Sync player meshes (ONLY local player uses custom appearance; bots & other players keep defaults!)
     this.lastTeamSides = state.teamSides;
@@ -677,25 +773,57 @@ export class SceneRenderer {
         this.scene.add(pm.root);
       }
       pm.root.visible = true;
-      pm.sync(p, simDt);
+      const animCtx: PlayerAnimContext = {
+        phase: state.phase,
+        courtSide: state.teamSides[p.team],
+        ballPos: state.ball.position,
+        ballVel: state.ball.velocity,
+        ballInPlay: state.ball.inPlay,
+        isActiveServer: p.id === state.activeServerId,
+        serveCharging: state.serveCharging,
+        serveCharge: state.serveCharge,
+        serveTossCharging: state.serveTossCharging,
+        serveTossHeight: state.serveTossHeight,
+        serveAimTarget: state.serveAimTarget,
+        isChargingSpike: Boolean(state.spikeCharge && state.spikeCharge.playerId === p.id),
+        spikeChargePower: state.spikeCharge?.playerId === p.id ? state.spikeCharge.power : 0,
+        spikeChargeGrade: state.spikeCharge?.playerId === p.id ? state.spikeCharge.grade : null,
+      };
+      const cues = pm.sync(p, simDt, animCtx);
 
-      // Subtle beach sand puffs when jumping, landing, or sprinting across the sand (skipped on Low for max FPS)
-      const transition = pm.consumeGroundTransition(p.isGrounded);
-      if (this.quality !== 'low') {
-        if (transition === 'jumped') {
-          this.spawnBurst({ x: p.position.x, y: 0.08, z: p.position.z }, 0xf5d6a0, 5, 2.2, 'sand');
-        } else if (transition === 'landed') {
-          this.spawnBurst({ x: p.position.x, y: 0.08, z: p.position.z }, 0xf2cd91, 6, 2.5, 'sand');
-        } else if (p.isGrounded) {
-          const spd = Math.hypot(p.velocity.x, p.velocity.z);
-          const cd = Math.max(0, (this.sprintDustCooldown.get(p.id) ?? 0) - simDt);
-          if (spd > 4.2 && cd <= 0) {
-            this.spawnBurst({ x: p.position.x, y: 0.06, z: p.position.z }, 0xf5d9a8, 2, 1.3, 'sand');
-            this.sprintDustCooldown.set(p.id, 0.2);
-          } else {
-            this.sprintDustCooldown.set(p.id, cd);
-          }
+      // Subtle local camera landing micro-dip (feels weighty & grounded without jarring vision)
+      if (p.id === localPlayerId && cues.justLanded && cues.landingImpactSpeed > 3.2) {
+        const impactRatio = Math.min(1, (cues.landingImpactSpeed - 2.5) / 7.0);
+        this.cameraLandingDip = Math.max(
+          this.cameraLandingDip,
+          GAME_CONFIG.camera.landingDip * impactRatio
+        );
+      }
+
+      // Athletic beach sand puffs on takeoffs, cushioned landings, hard starts, brakes, dive slides & sprints
+      const cd = Math.max(0, (this.sprintDustCooldown.get(p.id) ?? 0) - simDt);
+      const isLow = this.quality === 'low';
+      if (cues.justJumped) {
+        this.spawnBurst({ x: p.position.x, y: 0.08, z: p.position.z }, 0xf5d6a0, isLow ? 3 : 6, 2.3, 'sand');
+      } else if (cues.justLanded) {
+        this.spawnBurst({ x: p.position.x, y: 0.07, z: p.position.z }, 0xf2cd91, isLow ? 3 : 7, 2.6, 'sand');
+      } else if (cues.justBrakedHard) {
+        this.spawnBurst({ x: p.position.x, y: 0.06, z: p.position.z }, 0xf3d29b, isLow ? 2 : 5, 2.1, 'sand');
+      } else if (cues.justStartedSprint) {
+        this.spawnBurst({ x: p.position.x, y: 0.06, z: p.position.z }, 0xf5d9a8, isLow ? 2 : 4, 1.8, 'sand');
+      } else if (cues.isSlidingDive && cd <= 0) {
+        this.spawnBurst({ x: p.position.x, y: 0.07, z: p.position.z }, 0xf3d5a5, isLow ? 2 : 4, 2.0, 'sand');
+        this.sprintDustCooldown.set(p.id, 0.09);
+      } else if (!isLow && p.isGrounded) {
+        const spd = Math.hypot(p.velocity.x, p.velocity.z);
+        if (spd > 4.2 && cd <= 0) {
+          this.spawnBurst({ x: p.position.x, y: 0.06, z: p.position.z }, 0xf5d9a8, 2, 1.35, 'sand');
+          this.sprintDustCooldown.set(p.id, 0.2);
+        } else {
+          this.sprintDustCooldown.set(p.id, cd);
         }
+      } else {
+        this.sprintDustCooldown.set(p.id, cd);
       }
     }
     for (const [id, pm] of this.playerMeshes) {
@@ -787,7 +915,8 @@ export class SceneRenderer {
     const heightBoost =
       Math.min(2.2, Math.max(0, (ball.position.y - 3.0) * 0.28)) +
       (incomingToUs ? 0.85 : 0) +
-      (enemyServing ? 0.6 : 0);
+      (enemyServing ? 0.6 : 0) +
+      Math.min(1, local.position.y / 1.4) * camCfg.jumpLift;
     let desiredY = camCfg.followHeight + heightBoost;
 
     // Look point balances our own court landing zone + net + opponent court
@@ -844,16 +973,31 @@ export class SceneRenderer {
     this.camLookAt.y += (lookY - this.camLookAt.y) * smooth;
     this.camLookAt.z += (lookZ - this.camLookAt.z) * smooth;
 
-    // Apply impact camera shake (decays cleanly over ~0.26s)
+    // Decay subtle landing micro-dip smoothly
+    if (this.cameraLandingDip > 0.0005) {
+      this.cameraLandingDip *= Math.exp(-camCfg.landingDipDecay * Math.max(0.001, dt));
+    } else {
+      this.cameraLandingDip = 0;
+    }
+
+    // Apply impact camera shake + subtle landing dip (decays cleanly over ~0.26s)
     if (this.shakeTimer > 0) {
       this.shakeTimer = Math.max(0, this.shakeTimer - dt);
       const decay = this.shakeTimer / 0.26;
       const amp = this.shakeIntensity * decay;
       const ox = (Math.sin(performance.now() * 0.085) * 0.7 + (Math.random() - 0.5) * 0.6) * amp;
       const oy = (Math.cos(performance.now() * 0.11) * 0.7 + (Math.random() - 0.5) * 0.6) * amp;
-      this.camera.position.set(this.camPos.x + ox, this.camPos.y + oy, this.camPos.z);
+      this.camera.position.set(
+        this.camPos.x + ox,
+        this.camPos.y + oy - this.cameraLandingDip,
+        this.camPos.z
+      );
     } else {
-      this.camera.position.copy(this.camPos);
+      this.camera.position.set(
+        this.camPos.x,
+        this.camPos.y - this.cameraLandingDip,
+        this.camPos.z
+      );
     }
     this.camera.lookAt(this.camLookAt);
   }

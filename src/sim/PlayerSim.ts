@@ -150,9 +150,34 @@ export function stepPlayer(
       let dirX = desiredWorldX;
       let dirZ = desiredWorldZ;
       if (Math.hypot(dirX, dirZ) < 0.15) {
-        // Default dive direction: forward toward the net
-        dirX = 0;
-        dirZ = -courtSide;
+        if (player.controller !== 'bot') {
+          // No WASD held: lunge toward the mouse cursor's world court target
+          const cursorOnOpp = input.setTargetZ <= 0.005;
+          const oppSide: CourtSide = courtSide === 1 ? -1 : 1;
+          const maxAimX = court.halfWidth + 1.35;
+          const maxDepthZ = court.halfLength + 1.4;
+          const rawDepthNorm = clamp((input.aimDepth + 1) * 0.5, 0, 1);
+          const mouseX = cursorOnOpp
+            ? clamp(input.aimX * courtSide * maxAimX, -maxAimX, maxAimX)
+            : player.setAimTarget.x;
+          const mouseZ = cursorOnOpp
+            ? oppSide * (1.8 + rawDepthNorm * (maxDepthZ - 1.8))
+            : player.setAimTarget.z;
+          const dx = mouseX - player.position.x;
+          const dz = mouseZ - player.position.z;
+          const dLen = Math.hypot(dx, dz);
+          if (dLen >= 0.25) {
+            dirX = dx / dLen;
+            dirZ = dz / dLen;
+          } else {
+            dirX = 0;
+            dirZ = -courtSide;
+          }
+        } else {
+          // Default bot dive direction: forward toward the net
+          dirX = 0;
+          dirZ = -courtSide;
+        }
       } else {
         const len = Math.hypot(dirX, dirZ);
         dirX /= len;
@@ -238,15 +263,48 @@ export function stepPlayer(
     }
   }
 
-  // Update facing yaw: face movement if moving fast, otherwise face net
+  // Update facing yaw with authentic volleyball footwork:
+  // - Diving: strictly face dive direction
+  // - Serve prep / set charging: keep shoulders square to the net/court
+  // - Net-zone lateral movement or defensive strafe/backpedal: keep body oriented mostly toward net
+  //   (angled naturally ~25° toward lateral motion) instead of turning back to the court!
+  // - Fast forward/diagonal sprint or deep chase: turn smoothly into the run direction
   const horizSpeed = Math.hypot(player.velocity.x, player.velocity.z);
   const netYaw = courtSide === 1 ? Math.PI : 0;
+  const forwardSpeedTowardNet = -player.velocity.z * courtSide; // > 0 when running toward net
+  const lateralSpeed = player.velocity.x * courtSide; // > 0 when moving right from player POV
+
   if (player.diveTimer > 0) {
     player.facingYaw = Math.atan2(player.diveDirX, player.diveDirZ);
-  } else if (horizSpeed > 0.8 && player.isGrounded) {
-    const moveYaw = Math.atan2(player.velocity.x, player.velocity.z);
-    // Blend gently toward net when strafing so character stays athletic
-    player.facingYaw = lerpAngle(player.facingYaw, moveYaw, Math.min(1, dt * 12));
+  } else if (restrictBehindBaseline || player.setCharging) {
+    // Stay squared toward the court while adjusting serve position or charging a set
+    const slightBias = clamp(lateralSpeed / Math.max(1, cfg.maxSpeed), -1, 1) * -0.22;
+    player.facingYaw = lerpAngle(player.facingYaw, netYaw + slightBias, Math.min(1, dt * 13));
+  } else if (!player.isGrounded) {
+    // Airborne near net/attack/block: gently square chest toward the net for clean spikes & blocks
+    player.facingYaw = lerpAngle(player.facingYaw, netYaw, Math.min(1, dt * 9));
+  } else if (horizSpeed > 0.55) {
+    const nearNet = Math.abs(player.position.z) <= 2.35;
+    const isLateralStrafe = Math.abs(lateralSpeed) > Math.abs(forwardSpeedTowardNet) * 1.15;
+    const isBackpedal = forwardSpeedTowardNet < -0.5 && Math.abs(forwardSpeedTowardNet) >= Math.abs(lateralSpeed) * 0.65;
+
+    if (nearNet && isLateralStrafe) {
+      // Fast net-block / setter lateral shuffle: stay squared to net with athletic hip opening
+      const openAngle = clamp(lateralSpeed / cfg.maxSpeed, -1, 1) * -0.36;
+      player.facingYaw = lerpAngle(player.facingYaw, netYaw + openAngle, Math.min(1, dt * 14));
+    } else if (isBackpedal && horizSpeed < cfg.maxSpeed * 0.88) {
+      // Defensive backpedal keeping eyes on the net & incoming ball
+      const openAngle = clamp(lateralSpeed / cfg.maxSpeed, -1, 1) * -0.28;
+      player.facingYaw = lerpAngle(player.facingYaw, netYaw + openAngle, Math.min(1, dt * 12));
+    } else if (isLateralStrafe && horizSpeed < cfg.maxSpeed * 0.82) {
+      // Defensive side-strafe: shoulders stay open toward the court
+      const openAngle = clamp(lateralSpeed / cfg.maxSpeed, -1, 1) * -0.52;
+      player.facingYaw = lerpAngle(player.facingYaw, netYaw + openAngle, Math.min(1, dt * 12));
+    } else {
+      // Full athletic sprint / forward approach / full-speed chase
+      const moveYaw = Math.atan2(player.velocity.x, player.velocity.z);
+      player.facingYaw = lerpAngle(player.facingYaw, moveYaw, Math.min(1, dt * 13));
+    }
   } else {
     player.facingYaw = lerpAngle(player.facingYaw, netYaw, Math.min(1, dt * 10));
   }

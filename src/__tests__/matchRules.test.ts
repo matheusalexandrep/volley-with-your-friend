@@ -49,10 +49,11 @@ describe('MatchSim Rules, Touches, and Sets', () => {
     expect(events.some((e) => e.type === 'point' && e.point?.reason === 'out_of_bounds')).toBe(true);
   });
 
-  it('enforces the double-touch violation for the same player touching twice in a row', () => {
+  it('prevents the same player from touching the ball again until a teammate touches or the ball crosses the net', () => {
     const sim = new MatchSim(createConfig());
     const s = sim.state;
     const pA0 = s.players.find((p) => p.id === 'A-0')!;
+    const pA1 = s.players.find((p) => p.id === 'A-1')!;
     s.phase = 'rally';
     s.currentSideTeam = 'A';
     s.teamTouchCount = 1;
@@ -60,19 +61,45 @@ describe('MatchSim Rules, Touches, and Sets', () => {
 
     pA0.position = { x: 0, y: 0, z: 4.0 };
     pA0.touchCooldown = 0;
+    pA1.position = { x: 3.8, y: 0, z: 7.5 };
     s.ball.inPlay = true;
     s.ball.position = { x: 0.1, y: 1.1, z: 4.1 };
     s.ball.velocity = { x: 0, y: -1.0, z: 0 };
 
-    const inputs = new Map<string, PlayerInput>();
+    // A-0 tries primary, secondary, and dive right next to the ball -> MUST NOT hit it or trigger double_touch!
     const inp = createEmptyInput();
     inp.primaryAction = true;
-    inputs.set(pA0.id, inp);
+    inp.secondaryAction = true;
+    inp.dive = true;
+    const events1 = sim.step(new Map([[pA0.id, inp]]), 1 / 60);
+    expect(events1.some((e) => e.type === 'touch')).toBe(false);
+    expect(events1.some((e) => e.type === 'point' && e.point?.reason === 'double_touch')).toBe(false);
+    expect(s.score.B).toBe(0);
+    expect(s.teamTouchCount).toBe(1);
 
-    const events = sim.step(inputs, 1 / 60);
-    expect(s.score.B).toBe(1);
-    expect(s.stats.A.errors).toBe(1);
-    expect(events.some((e) => e.type === 'point' && e.point?.reason === 'double_touch')).toBe(true);
+    // Once teammate A-1 takes touch #2, A-0 is unlocked and can hit touch #3!
+    pA1.position = { x: 0.1, y: 0, z: 4.1 };
+    pA1.touchCooldown = 0;
+    s.ball.position = { x: 0.1, y: 1.5, z: 4.1 };
+    s.ball.velocity = { x: 0, y: -0.5, z: 0 };
+    const mateInp = createEmptyInput();
+    mateInp.secondaryAction = true;
+    const events2 = sim.step(new Map([[pA1.id, mateInp]]), 1 / 60);
+    expect(events2.some((e) => e.type === 'touch' && e.touch?.playerId === pA1.id)).toBe(true);
+    expect(s.lastTouchPlayerId).toBe(pA1.id);
+
+    // Now A-0 can legally take touch #3!
+    pA0.position = { x: 0.1, y: 0, z: 4.1 };
+    pA0.diveTimer = 0;
+    pA0.diveRecoveryTimer = 0;
+    pA0.touchCooldown = 0;
+    s.ball.position = { x: 0.1, y: 1.1, z: 4.1 };
+    s.ball.velocity = { x: 0, y: -0.5, z: 0 };
+    const hit3Inp = createEmptyInput();
+    hit3Inp.primaryAction = true;
+    const events3 = sim.step(new Map([[pA0.id, hit3Inp]]), 1 / 60);
+    expect(events3.some((e) => e.type === 'touch' && e.touch?.playerId === pA0.id)).toBe(true);
+    expect(s.teamTouchCount).toBe(3);
   });
 
   it('enforces the 4-touch rule (max 3 touches per team)', () => {
