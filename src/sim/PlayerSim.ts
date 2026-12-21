@@ -57,9 +57,11 @@ export function stepPlayer(
   if (player.isGrounded && !restrictBehindBaseline && !freezeMovement) {
     if (input.secondaryHeld) {
       if (!player.setCharging) {
-        player.setCharging = true;
-        player.setCharge = setCfg.minPower;
-        player.setChargeDir = 1;
+        if (player.touchCooldown <= 0) {
+          player.setCharging = true;
+          player.setCharge = setCfg.minPower;
+          player.setChargeDir = 1;
+        }
       } else {
         player.setCharge += player.setChargeDir * setCfg.chargeRate * dt;
         if (player.setCharge >= setCfg.maxPower) {

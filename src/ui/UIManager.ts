@@ -276,6 +276,9 @@ export class UIManager {
 
   private lastShownTouchTick = -1;
   private lastServeHintPhase: string | null = null;
+  private lastNetBadgeHtml = '';
+  private lastPublicRoomsKey = '';
+  private lastRoomStateKey = '';
   private timingHideTimer = 0;
 
   constructor(
@@ -315,11 +318,20 @@ export class UIManager {
   }
 
   public setTrainingState(config: TrainingConfig, status: TrainingStatusInfo): void {
+    const prevActivity = this.trainingConfig.activity;
     this.trainingConfig = { ...config };
     this.trainingStatus = { ...status };
     this.refreshTrainingTopBar();
     if (this.trainingMenuTab) {
-      this.renderTrainingModal();
+      // Never rebuild the modal DOM while the user is actively dragging a range slider
+      const activeEl = document.activeElement as HTMLInputElement | null;
+      const draggingSlider =
+        activeEl?.tagName === 'INPUT' &&
+        activeEl.type === 'range' &&
+        Boolean(this.hudRefs?.trainingModalHost?.contains(activeEl));
+      if (!draggingSlider && (this.trainingMenuTab !== 'settings' || prevActivity !== config.activity)) {
+        this.renderTrainingModal();
+      }
     }
   }
 
@@ -342,6 +354,7 @@ export class UIManager {
   }
 
   public setNetMode(mode: NetMode): void {
+    if (this.netMode === mode) return;
     this.netMode = mode;
     if (this.screen === 'online_menu') {
       this.renderOnlineMenu();
@@ -351,6 +364,7 @@ export class UIManager {
   }
 
   public setConnectionStatus(status: ConnectionStatus): void {
+    if (this.connectionStatus === status) return;
     this.connectionStatus = status;
     if (this.screen === 'online_menu') {
       this.renderOnlineMenu();
@@ -360,6 +374,7 @@ export class UIManager {
   }
 
   public setOnlineError(message: string | null): void {
+    if (this.onlineError === message) return;
     this.onlineError = message;
     if (this.screen === 'online_menu') {
       this.renderOnlineMenu();
@@ -369,6 +384,9 @@ export class UIManager {
   }
 
   public setPublicRooms(rooms: PublicRoomSummary[]): void {
+    const key = JSON.stringify(rooms);
+    if (key === this.lastPublicRoomsKey) return;
+    this.lastPublicRoomsKey = key;
     this.publicRooms = rooms;
     if (this.screen === 'online_menu') {
       this.renderOnlineMenu();
@@ -376,6 +394,16 @@ export class UIManager {
   }
 
   public setP2PPeerStates(states: Map<string, P2PPeerState>): void {
+    let changed = states.size !== this.p2pPeerStates.size;
+    if (!changed) {
+      for (const [k, v] of states) {
+        if (this.p2pPeerStates.get(k) !== v) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return;
     this.p2pPeerStates = new Map(states);
     if (this.screen === 'lobby') {
       this.renderLobby();
@@ -397,10 +425,16 @@ export class UIManager {
   }
 
   public setRoomState(room: RoomStatePayload | null): void {
+    const nextKey = room ? JSON.stringify(room) : '';
+    const unchanged = nextKey === this.lastRoomStateKey && this.onlineError === null;
+    this.lastRoomStateKey = nextKey;
     this.roomState = room;
     this.onlineError = null;
     if (room === null) {
       this.chatMessages = [];
+      return;
+    }
+    if (unchanged && this.screen === 'lobby') {
       return;
     }
     if (this.screen === 'lobby') {
@@ -442,8 +476,21 @@ export class UIManager {
   }
 
   public setScreen(screen: AppScreen, matchState?: MatchState): void {
+    const prevScreen = this.screen;
     this.screen = screen;
     document.getElementById('app')?.setAttribute('data-screen', screen);
+
+    // Toggle pause overlay cleanly in-place without tearing down & flashing the playing HUD!
+    if (screen === 'paused' && prevScreen === 'playing' && this.hudRefs) {
+      document.getElementById('pause-modal-overlay')?.remove();
+      this.appendPauseModal();
+      return;
+    }
+    if (screen === 'playing' && prevScreen === 'paused' && this.hudRefs) {
+      document.getElementById('pause-modal-overlay')?.remove();
+      return;
+    }
+
     this.hudRefs = null;
 
     switch (screen) {
@@ -484,10 +531,57 @@ export class UIManager {
     }
   }
 
+  /**
+   * Keeps the outer `.screen-overlay` and `.card` mounted in-place across updates/transitions
+   * so Chrome never tears down the GPU backdrop compositor layer or flashes like a page reload.
+   */
+  private renderIntoOverlay(
+    overlayClass: string,
+    cardClass: string,
+    innerHtml: string,
+    cardStyle = ''
+  ): void {
+    let overlay = this.root.firstElementChild as HTMLElement | null;
+    const isReusableOverlay =
+      overlay !== null &&
+      this.root.childElementCount === 1 &&
+      overlay.classList.contains('screen-overlay') &&
+      overlay.id !== 'pause-modal-overlay';
+
+    if (!isReusableOverlay) {
+      this.root.innerHTML = '';
+      overlay = document.createElement('div');
+      this.root.appendChild(overlay);
+    }
+    if (overlay!.className !== overlayClass) {
+      overlay!.className = overlayClass;
+    }
+
+    let card = overlay!.firstElementChild as HTMLElement | null;
+    const isReusableCard =
+      card !== null && overlay!.childElementCount === 1 && card.classList.contains('card');
+    const prevScrollTop = isReusableCard ? card!.scrollTop : 0;
+
+    if (!isReusableCard) {
+      overlay!.innerHTML = '';
+      card = document.createElement('div');
+      overlay!.appendChild(card);
+    }
+    if (card!.className !== cardClass) {
+      card!.className = cardClass;
+    }
+    card!.style.cssText = cardStyle;
+    card!.innerHTML = innerHtml;
+    if (isReusableCard && prevScrollTop > 0) {
+      card!.scrollTop = prevScrollTop;
+    }
+  }
+
   private renderWelcome(): void {
-    this.root.innerHTML = `
-      <div class="screen-overlay">
-        <div class="card">
+    this.renderIntoOverlay(
+      'screen-overlay',
+      'card',
+      `
           <div class="brand-badge">☀️ Vôlei de Praia Arcade 3D</div>
           <h1 class="title-xl">Volley With Your Friends</h1>
           <p class="subtitle">
@@ -510,9 +604,8 @@ export class UIManager {
               Entrar na Praia →
             </button>
           </form>
-        </div>
-      </div>
-    `;
+      `
+    );
 
     const input = document.getElementById('player-name-input') as HTMLInputElement;
     const form = document.getElementById('welcome-form') as HTMLFormElement;
@@ -535,9 +628,10 @@ export class UIManager {
   }
 
   private renderMainMenu(): void {
-    this.root.innerHTML = `
-      <div class="screen-overlay menu-split-overlay">
-        <div class="card menu-right-card">
+    this.renderIntoOverlay(
+      'screen-overlay menu-split-overlay',
+      'card menu-right-card',
+      `
           <div class="brand-badge">🏐 Praia do Sol • Arcade 3D</div>
           <h1 class="title-xl">Volley With Your Friends</h1>
           <div class="player-chip">
@@ -555,9 +649,8 @@ export class UIManager {
             <button class="btn btn-secondary" id="btn-controls">Controles</button>
             <button class="btn btn-secondary" id="btn-settings">Configurações</button>
           </div>
-        </div>
-      </div>
-    `;
+      `
+    );
 
     document.getElementById('btn-play-online')?.addEventListener('click', () => {
       this.actions.onUiClick();
@@ -600,6 +693,12 @@ export class UIManager {
   }
 
   private renderOnlineMenu(): void {
+    const prevCodeEl = document.getElementById('room-code-input') as HTMLInputElement | null;
+    const preservedCode = prevCodeEl?.value ?? '';
+    const codeWasFocused = prevCodeEl !== null && document.activeElement === prevCodeEl;
+    const codeSelStart = prevCodeEl?.selectionStart ?? preservedCode.length;
+    const codeSelEnd = prevCodeEl?.selectionEnd ?? preservedCode.length;
+
     const isWsRoomMode = this.netMode === 'ws';
     const statusLabel: Record<ConnectionStatus, string> = {
       connected: isWsRoomMode ? 'Sala DO Conectada' : 'Conectado ao servidor',
@@ -659,9 +758,10 @@ export class UIManager {
               })
               .join('');
 
-    this.root.innerHTML = `
-      <div class="screen-overlay">
-        <div class="card card-lobby online-hub-card">
+    this.renderIntoOverlay(
+      'screen-overlay',
+      'card card-lobby online-hub-card',
+      `
           <div class="lobby-header">
             <div>
               <div class="brand-badge">${isWsRoomMode ? '⚡ Multiplayer Online • Sala DO (WS)' : '🌐 Multiplayer Online • WebRTC P2P'}</div>
@@ -767,9 +867,8 @@ export class UIManager {
           <div class="btn-row" style="margin-top:14px;">
             <button type="button" class="btn btn-ghost" id="btn-online-back">← Voltar ao Menu</button>
           </div>
-        </div>
-      </div>
-    `;
+      `
+    );
 
     document.getElementById('btn-refresh-rooms')?.addEventListener('click', () => {
       if (!isConnected) return;
@@ -858,6 +957,17 @@ export class UIManager {
       this.actions.onUiClick();
       this.actions.onLeaveOnlineMenu();
     });
+
+    if (preservedCode || codeWasFocused) {
+      const nextCodeEl = document.getElementById('room-code-input') as HTMLInputElement | null;
+      if (nextCodeEl) {
+        nextCodeEl.value = preservedCode;
+        if (codeWasFocused) {
+          nextCodeEl.focus();
+          nextCodeEl.setSelectionRange(codeSelStart, codeSelEnd);
+        }
+      }
+    }
   }
 
   private renderLobby(): void {
@@ -866,6 +976,15 @@ export class UIManager {
       this.renderOnlineMenu();
       return;
     }
+
+    // Preserve chat input draft, focus, cursor & scroll position across live room_state refreshes
+    const prevChatInput = document.getElementById('lobby-chat-input') as HTMLInputElement | null;
+    const preservedChatText = prevChatInput?.value ?? '';
+    const chatWasFocused = prevChatInput !== null && document.activeElement === prevChatInput;
+    const chatSelStart = prevChatInput?.selectionStart ?? preservedChatText.length;
+    const chatSelEnd = prevChatInput?.selectionEnd ?? preservedChatText.length;
+    const prevChatBox = document.getElementById('lobby-chat-messages');
+    const prevChatScrollTop = prevChatBox?.scrollTop ?? -1;
 
     const isHost = room.hostId === this.clientId;
     const mySlot = room.slots.find((s) => s.clientId === this.clientId);
@@ -939,9 +1058,10 @@ export class UIManager {
       )
       .join('');
 
-    this.root.innerHTML = `
-      <div class="screen-overlay">
-        <div class="card card-lobby">
+    this.renderIntoOverlay(
+      'screen-overlay',
+      'card card-lobby',
+      `
           <div class="lobby-header">
             <div>
               <div class="brand-badge">🏐 Lobby Online ${cfg.isPublic ? '• Pública' : '• Privada'}</div>
@@ -1051,9 +1171,8 @@ export class UIManager {
                    </button>`
             }
           </div>
-        </div>
-      </div>
-    `;
+      `
+    );
 
     document.getElementById('btn-copy-code')?.addEventListener('click', () => {
       navigator.clipboard?.writeText(room.code).catch(() => {});
@@ -1150,6 +1269,21 @@ export class UIManager {
       this.actions.onSendChat(text);
       inp.value = '';
     });
+
+    if (preservedChatText || chatWasFocused) {
+      const nextChatInput = document.getElementById('lobby-chat-input') as HTMLInputElement | null;
+      if (nextChatInput) {
+        nextChatInput.value = preservedChatText;
+        if (chatWasFocused) {
+          nextChatInput.focus();
+          nextChatInput.setSelectionRange(chatSelStart, chatSelEnd);
+        }
+      }
+    }
+    const nextChatBox = document.getElementById('lobby-chat-messages');
+    if (nextChatBox) {
+      nextChatBox.scrollTop = prevChatScrollTop >= 0 ? prevChatScrollTop : nextChatBox.scrollHeight;
+    }
   }
 
   private renderMatchSetup(): void {
@@ -1163,9 +1297,10 @@ export class UIManager {
     const setsBtn = (b: BestOfSets, label: string) =>
       `<button type="button" class="pill-btn ${cfg.bestOf === b ? 'active' : ''}" data-best="${b}">${label}</button>`;
 
-    this.root.innerHTML = `
-      <div class="screen-overlay">
-        <div class="card card-wide">
+    this.renderIntoOverlay(
+      'screen-overlay',
+      'card card-wide',
+      `
           <div class="brand-badge">⚙️ Configurar Partida Offline</div>
           <h2 class="title-lg">Partida contra Bots</h2>
           <p class="subtitle">Seus companheiros de time também são bots e seguem as mesmas regras físicas.</p>
@@ -1214,9 +1349,8 @@ export class UIManager {
             <button type="button" class="btn btn-secondary" style="flex:0.45;" id="btn-setup-back">Voltar</button>
             <button type="button" class="btn btn-primary" style="flex:1;" id="btn-start-match">Iniciar Partida 🏐</button>
           </div>
-        </div>
-      </div>
-    `;
+      `
+    );
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-format]').forEach((el) => {
       el.addEventListener('click', () => {
@@ -1396,9 +1530,10 @@ export class UIManager {
     const qBtn = (q: GraphicsQuality, label: string) =>
       `<button type="button" class="pill-btn ${s.quality === q ? 'active' : ''}" data-quality="${q}">${label}</button>`;
 
-    this.root.innerHTML = `
-      <div class="screen-overlay">
-        <div class="card">
+    this.renderIntoOverlay(
+      'screen-overlay',
+      'card',
+      `
           <div class="brand-badge">🔧 Ajustes</div>
           <h2 class="title-lg">Configurações</h2>
           <p class="subtitle">Suas preferências são salvas automaticamente neste navegador.</p>
@@ -1438,9 +1573,8 @@ export class UIManager {
           <div class="btn-row">
             <button class="btn btn-primary" id="btn-settings-done">Salvar e Voltar</button>
           </div>
-        </div>
-      </div>
-    `;
+      `
+    );
 
     const volEl = document.getElementById('input-volume') as HTMLInputElement;
     const sensEl = document.getElementById('input-sens') as HTMLInputElement;
@@ -1614,7 +1748,7 @@ export class UIManager {
           </div>
           <div class="serve-hint-row">
             <span class="hud-key-item"><span class="hud-key-badge">🖱️ Mouse</span> Local na sua quadra</span>
-            <span class="hud-key-item"><span class="hud-key-badge">Soltar Clique Dir</span> Levantar</span>
+            <span class="hud-key-item"><span class="hud-key-badge">Soltar / Segurar Clique Dir</span> Levantar na força atual</span>
           </div>
         </div>
 
@@ -1667,6 +1801,7 @@ export class UIManager {
     `;
 
     this.lastServeHintPhase = null;
+    this.lastNetBadgeHtml = '';
     this.hudRefs = {
       scoreA: document.getElementById('hud-score-a')!,
       scoreB: document.getElementById('hud-score-b')!,
@@ -1812,6 +1947,7 @@ export class UIManager {
 
   private appendPauseModal(): void {
     const modal = document.createElement('div');
+    modal.id = 'pause-modal-overlay';
     modal.className = 'screen-overlay';
     modal.innerHTML = `
       <div class="card">
@@ -2050,7 +2186,11 @@ export class UIManager {
           : netStats.transportKind === 'p2p_guest'
             ? '⚡ P2P • '
             : '🌐 ';
-      r.netBadge.innerHTML = `<span class="status-dot ${dotCls}"></span> ${modeTag}${netStats.rttMs} ms`;
+      const nextNetHtml = `<span class="status-dot ${dotCls}"></span> ${modeTag}${netStats.rttMs} ms`;
+      if (nextNetHtml !== this.lastNetBadgeHtml) {
+        this.lastNetBadgeHtml = nextNetHtml;
+        r.netBadge.innerHTML = nextNetHtml;
+      }
       r.reconnectBanner.style.display =
         netStats.status === 'reconnecting' || netStats.status === 'disconnected' ? 'block' : 'none';
     } else {
@@ -2530,9 +2670,22 @@ export class UIManager {
       </div>
     `;
 
-    host.innerHTML = `
-      <div class="screen-overlay training-overlay">
-        <div class="card card-lobby">
+    let trOverlay = host.firstElementChild as HTMLElement | null;
+    if (!trOverlay || !trOverlay.classList.contains('training-overlay')) {
+      host.innerHTML = '';
+      trOverlay = document.createElement('div');
+      trOverlay.className = 'screen-overlay training-overlay';
+      host.appendChild(trOverlay);
+    }
+    let trCard = trOverlay.firstElementChild as HTMLElement | null;
+    const prevTrScroll = trCard?.scrollTop ?? 0;
+    if (!trCard || !trCard.classList.contains('card')) {
+      trOverlay.innerHTML = '';
+      trCard = document.createElement('div');
+      trCard.className = 'card card-lobby';
+      trOverlay.appendChild(trCard);
+    }
+    trCard.innerHTML = `
           <div class="lobby-header">
             <div>
               <div class="brand-badge">🎯 Área Exclusiva • Sem Pontuação</div>
@@ -2553,9 +2706,8 @@ export class UIManager {
             <button type="button" class="btn btn-ghost" id="tr-m-quit">🚪 Voltar ao Menu Principal</button>
             <button type="button" class="btn btn-primary" style="flex:1;" id="tr-m-resume">▶ Continuar Treino</button>
           </div>
-        </div>
-      </div>
     `;
+    if (prevTrScroll > 0) trCard.scrollTop = prevTrScroll;
 
     const closeAndResume = () => {
       this.trainingMenuTab = null;

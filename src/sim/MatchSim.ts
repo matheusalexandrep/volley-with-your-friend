@@ -1581,6 +1581,17 @@ export class MatchSim {
           pl.touchCooldown = GAME_CONFIG.player.touchActionCooldown;
           pl.primaryBufferTimer = 0;
           pl.secondaryBufferTimer = 0;
+          pl.carryContactTimer = 0;
+          if (pl.setCharging) {
+            pl.releasedSetPower = clamp(
+              pl.setCharge,
+              GAME_CONFIG.touch.set.minPower,
+              GAME_CONFIG.touch.set.maxPower
+            );
+            pl.setCharging = false;
+            pl.setCharge = 0;
+            pl.setChargeDir = 1;
+          }
           pl.lastAction = primary.outcome.touchType;
           pl.actionAnimTimer = 0.36;
         }
@@ -1693,6 +1704,17 @@ export class MatchSim {
       p.touchCooldown = GAME_CONFIG.player.touchActionCooldown;
       p.primaryBufferTimer = 0;
       p.secondaryBufferTimer = 0;
+      p.carryContactTimer = 0;
+      if (p.setCharging) {
+        p.releasedSetPower = clamp(
+          p.setCharge,
+          GAME_CONFIG.touch.set.minPower,
+          GAME_CONFIG.touch.set.maxPower
+        );
+        p.setCharging = false;
+        p.setCharge = 0;
+        p.setChargeDir = 1;
+      }
       p.lastAction = outcome.touchType;
       p.actionAnimTimer = 0.36;
 

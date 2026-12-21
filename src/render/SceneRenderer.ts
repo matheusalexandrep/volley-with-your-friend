@@ -93,6 +93,7 @@ export class SceneRenderer {
   private crowdExcitement = 0;
   private elapsedMenuSec = 0;
   private quality: GraphicsQuality = 'low';
+  private qualityInitialized = false;
 
   constructor(
     container: HTMLElement,
@@ -159,6 +160,8 @@ export class SceneRenderer {
   }
 
   public applyQuality(quality: GraphicsQuality): void {
+    if (this.qualityInitialized && this.quality === quality) return;
+    this.qualityInitialized = true;
     this.quality = quality;
     if (typeof document !== 'undefined') {
       document.body.classList.toggle('quality-low', quality === 'low');
@@ -205,6 +208,9 @@ export class SceneRenderer {
     }
     this.mapInstance.setQuality?.(quality);
     this.ballVisual.setQuality(quality);
+    for (const pm of this.playerMeshes.values()) {
+      pm.setQuality(quality);
+    }
   }
 
   public getCrowdEventBus(): MatchEventBus {
@@ -528,17 +534,22 @@ export class SceneRenderer {
 
     const angle = this.elapsedMenuSec * 0.14;
     const radius = 17.5;
-    if (Math.abs(this.currentFov - GAME_CONFIG.camera.fov) > 0.1) {
-      this.currentFov = GAME_CONFIG.camera.fov;
-      this.camera.fov = this.currentFov;
-      this.camera.updateProjectionMatrix();
-    }
-    this.camera.position.set(
+    const smooth = 1 - Math.exp(-5 * Math.max(0.001, dt));
+    const orbitPos = new THREE.Vector3(
       Math.sin(angle) * radius,
       6.4 + Math.sin(this.elapsedMenuSec * 0.4) * 0.6,
       Math.cos(angle) * radius
     );
-    this.camera.lookAt(0, 1.8, 0);
+    const orbitLook = new THREE.Vector3(0, 1.8, 0);
+    this.camPos.lerp(orbitPos, smooth);
+    this.camLookAt.lerp(orbitLook, smooth);
+    if (Math.abs(this.currentFov - GAME_CONFIG.camera.fov) > 0.1) {
+      this.currentFov += (GAME_CONFIG.camera.fov - this.currentFov) * smooth;
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
+    }
+    this.camera.position.copy(this.camPos);
+    this.camera.lookAt(this.camLookAt);
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -769,6 +780,7 @@ export class SceneRenderer {
       if (!pm) {
         const isLoc = p.id === localPlayerId;
         pm = new PlayerMesh(p, isLoc, isLoc ? this.localAppearance : null, true);
+        pm.setQuality(this.quality);
         this.playerMeshes.set(p.id, pm);
         this.scene.add(pm.root);
       }

@@ -67,7 +67,6 @@ body,
   background: radial-gradient(circle at 50% 35%, rgba(12, 42, 74, 0.25), rgba(8, 22, 40, 0.62));
   backdrop-filter: blur(5px);
   pointer-events: auto;
-  animation: fadeIn 0.22s ease-out;
 }
 
 .card {
@@ -2064,35 +2063,44 @@ body,
 }
 
 /* --- Low-Quality Performance Mode: skip GPU-heavy backdrop-filter blur readbacks over WebGL --- */
-body.quality-low .hud-scoreboard,
-body.quality-low .hud-touch-pill,
+body.quality-low .scoreboard,
+body.quality-low .touch-counter,
 body.quality-low .hud-footer-hint,
-body.quality-low .hud-net-badge,
-body.quality-low .hud-top-actions button,
-body.quality-low .hud-slowmo-badge,
+body.quality-low .net-hud-badge,
+body.quality-low .hud-pill-btn,
+body.quality-low .slowmo-badge,
 body.quality-low .serve-panel,
-body.quality-low .set-panel,
-body.quality-low .spike-bar-panel,
+body.quality-low .set-power-panel,
+body.quality-low .spike-power-panel,
 body.quality-low .debug-panel,
 body.quality-low .point-banner,
-body.quality-low .hud-training-bar,
-body.quality-low .hud-training-summary,
-body.quality-low .hud-training-guide-chip,
-body.quality-low .screen-overlay {
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-}
-
-body.quality-low .hud-scoreboard,
-body.quality-low .hud-touch-pill,
-body.quality-low .hud-footer-hint,
-body.quality-low .serve-panel,
-body.quality-low .set-panel,
-body.quality-low .debug-panel {
-  background: rgba(11, 24, 42, 0.92);
-}
-
+body.quality-low .reconnect-banner,
+body.quality-low .net-toast,
+body.quality-low .training-top-bar,
+body.quality-low .training-status-pill,
+body.quality-low .training-guide-chip,
+body.quality-low .status-pill,
+body.quality-low .card,
+body.quality-low .screen-overlay,
 body.quality-low .slowmo-vignette {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+}
+
+body.quality-low .scoreboard,
+body.quality-low .touch-counter,
+body.quality-low .hud-footer-hint,
+body.quality-low .net-hud-badge,
+body.quality-low .hud-pill-btn,
+body.quality-low .serve-panel,
+body.quality-low .set-power-panel,
+body.quality-low .spike-power-panel,
+body.quality-low .debug-panel,
+body.quality-low .training-status-pill,
+body.quality-low .training-guide-chip {
+  background: rgba(11, 24, 42, 0.92);
+}
+
+body.quality-low .screen-overlay {
+  background: radial-gradient(circle at 50% 35%, rgba(10, 30, 56, 0.45), rgba(6, 16, 30, 0.78));
 }

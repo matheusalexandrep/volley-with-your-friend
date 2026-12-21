@@ -1047,6 +1047,17 @@ export class TrainingSim {
       p.touchCooldown = GAME_CONFIG.player.touchActionCooldown;
       p.primaryBufferTimer = 0;
       p.secondaryBufferTimer = 0;
+      p.carryContactTimer = 0;
+      if (p.setCharging) {
+        p.releasedSetPower = clamp(
+          p.setCharge,
+          GAME_CONFIG.touch.set.minPower,
+          GAME_CONFIG.touch.set.maxPower
+        );
+        p.setCharging = false;
+        p.setCharge = 0;
+        p.setChargeDir = 1;
+      }
       p.lastAction = outcome.touchType;
       p.actionAnimTimer = 0.36;
 

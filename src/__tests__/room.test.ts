@@ -180,4 +180,57 @@ describe('Room & RoomManager Lifecycle', () => {
 
     room.dispose();
   });
+
+  it('caps P2PHostSession snapshot flush rate to <= 32 Hz even during 10 FPS multi-tick catch-up frames', () => {
+    const manager = new RoomManager();
+    const alice = createMockSession('client-alice', 'Alice');
+    const bob = createMockSession('client-bob', 'Bob');
+    const room = manager.createRoom(alice.session, { ...DEFAULT_ONLINE_CONFIG, teamFormat: 2 });
+    manager.joinRoom(bob.session, room.code);
+    room.setReady('client-bob', true);
+
+    const sentSnaps: number[] = [];
+    const fakeMesh = {
+      sendToPeer: (_peerId: string, msg: P2PMessage) => {
+        if (msg.t === 'p2p_snap_c') sentSnaps.push(msg.tick);
+        return true;
+      },
+      broadcastToGuests: () => {},
+      getPeerRtt: () => 25,
+      getAvgPacketBytes: () => 520,
+      simSettings: { latencyMs: 0, lossPercent: 0 },
+    } as unknown as P2PMesh;
+
+    const p2pHost = new P2PHostSession(fakeMesh, room.getRoomStatePayload(), 'client-alice');
+    // Activate frame-flush mode (as onRenderFrame does in browser)
+    p2pHost.flushSnapshots(1000);
+
+    // Simulate 1 full second at 10 FPS (10 frames × 5 fixed catch-up ticks per frame = 50 ticks)
+    for (let frame = 0; frame < 10; frame++) {
+      const nowMs = 1100 + frame * 100;
+      for (let sub = 0; sub < 5; sub++) {
+        p2pHost.step(1 / 60, createEmptyInput(), 1 / 60);
+      }
+      p2pHost.flushSnapshots(nowMs);
+    }
+
+    // At 10 FPS, flushSnapshots must emit at most 1 snapshot per frame (10 total, never 25+ burst!)
+    expect(sentSnaps.length).toBeGreaterThanOrEqual(8);
+    expect(sentSnaps.length).toBeLessThanOrEqual(10);
+
+    // Simulate 1 full second at 144 Hz (144 frames): wall-clock throttle keeps snapshots strictly <= 33/s!
+    sentSnaps.length = 0;
+    for (let frame = 0; frame < 144; frame++) {
+      const nowMs = 3000 + frame * (1000 / 144);
+      if (frame % 2 === 0) {
+        p2pHost.step(1 / 60, createEmptyInput(), 1 / 60);
+      }
+      p2pHost.flushSnapshots(nowMs);
+    }
+    expect(sentSnaps.length).toBeGreaterThanOrEqual(24);
+    expect(sentSnaps.length).toBeLessThanOrEqual(34);
+
+    p2pHost.dispose();
+    room.dispose();
+  });
 });

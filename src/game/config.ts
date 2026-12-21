@@ -304,8 +304,8 @@ export const GAME_CONFIG = {
   /** Living Ambient Walkers, Crowd Spectators, Reactions & LOD tuning (100% client-side) */
   npc: {
     /** Active NPC counts per graphics quality preset */
-    walkerCount: { low: 7, medium: 11, high: 14 },
-    spectatorCount: { low: 12, medium: 16, high: 20 },
+    walkerCount: { low: 4, medium: 10, high: 14 },
+    spectatorCount: { low: 6, medium: 14, high: 20 },
     /** Walker locomotion individuality & steering avoidance */
     walkerMinSpeed: 1.05,
     walkerMaxSpeed: 2.05,

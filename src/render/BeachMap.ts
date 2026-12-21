@@ -1540,6 +1540,7 @@ export const BeachMap: MapDefinition = {
       // Pelvis & articulated 2-segment legs (hip -> knee -> sneaker flush at y = 0.0!)
       const pelvis = new THREE.Mesh(bpPelvisGeo, shortMat);
       pelvis.position.set(0, 0.82, 0);
+      lowHiddenProps.push(pelvis);
       root.add(pelvis);
 
       const makeLeg = (sx: number) => {
@@ -1605,20 +1606,24 @@ export const BeachMap: MapDefinition = {
           tuft.scale.set(1.36, 0.56, 1.05);
           tuft.position.set(0.015, 0.144, 0.032);
         }
+        lowHiddenProps.push(tuft);
         head.add(tuft);
       }
 
       if (seed % 4 === 1) {
         const shades = new THREE.Mesh(bpShadesGeo, shadesMat);
         shades.position.set(0, 0.015, 0.136);
+        lowHiddenProps.push(shades);
         head.add(shades);
       } else {
-        head.add(
-          new THREE.Mesh(bpEyeWhiteGeo, bpEyeWhiteMat),
-          new THREE.Mesh(bpEyePupilGeo, shadesMat)
-        );
+        const ewMesh = new THREE.Mesh(bpEyeWhiteGeo, bpEyeWhiteMat);
+        const epMesh = new THREE.Mesh(bpEyePupilGeo, shadesMat);
+        lowHiddenProps.push(ewMesh, epMesh);
+        head.add(ewMesh, epMesh);
       }
-      head.add(new THREE.Mesh(bpSmileGeo, bpSmileMat));
+      const smileMesh = new THREE.Mesh(bpSmileGeo, bpSmileMat);
+      lowHiddenProps.push(smileMesh);
+      head.add(smileMesh);
       torso.add(head);
 
       const leftArm = new THREE.Group();
@@ -2495,8 +2500,8 @@ export const BeachMap: MapDefinition = {
       oceanMat.uniforms.uLowQuality.value = isLowQuality ? 1.0 : 0.0;
 
       for (const entry of sandBumpMaterials) {
-        entry.mat.bumpMap = sandTex.bumpMap;
-        entry.mat.bumpScale = isLowQuality ? entry.bumpScale * 0.72 : entry.bumpScale;
+        entry.mat.bumpMap = isLowQuality ? null : sandTex.bumpMap;
+        entry.mat.bumpScale = isLowQuality ? 0 : entry.bumpScale;
         entry.mat.needsUpdate = true;
       }
 
@@ -2586,11 +2591,13 @@ export const BeachMap: MapDefinition = {
 
         for (let i = 0; i < npcSystem.walkers.length; i++) {
           const wk = npcSystem.walkers[i];
-          applyNpcPoseToVisual(walkerVisuals[i], wk.pose, wk.active);
+          if (!wk.active) continue;
+          applyNpcPoseToVisual(walkerVisuals[i], wk.pose, true);
         }
         for (let i = 0; i < npcSystem.spectators.length; i++) {
           const sp = npcSystem.spectators[i];
-          applyNpcPoseToVisual(spectatorVisuals[i], sp.pose, sp.active);
+          if (!sp.active) continue;
+          applyNpcPoseToVisual(spectatorVisuals[i], sp.pose, true);
         }
 
         ambientFrameCounter++;

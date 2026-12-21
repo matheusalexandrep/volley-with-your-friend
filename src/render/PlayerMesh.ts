@@ -10,6 +10,7 @@ import {
   CHARACTER_LAYERS,
   type CharacterAppearance,
   type CharacterLayer,
+  type GraphicsQuality,
   type HairStyle,
   type PlayerState,
   type TopStyle,
@@ -1701,6 +1702,7 @@ export class PlayerMesh {
 
   private currentHairline: HairlineFn = makeHairline(52, 84, 122);
   private currentHairT = 0.017;
+  private detailQuality: GraphicsQuality = 'high';
   private readonly layerVisibility: Record<CharacterLayer, boolean> = {
     body: true,
     face: true,
@@ -1902,6 +1904,7 @@ export class PlayerMesh {
       earInner.scale.set(0.35, 0.85, 0.55);
       earInner.position.set(side * 0.168, 0.155, -0.003);
       earInner.rotation.y = -side * 0.16;
+      earInner.userData.lowHidden = true;
       this.headPivot.add(earInner);
 
       // Large expressive round cartoon eye group angled cleanly tangent to skull curvature
@@ -1923,6 +1926,7 @@ export class PlayerMesh {
       lashArc.scale.set(0.96, 1.07, 0.55);
       lashArc.rotation.z = Math.PI * 0.02;
       lashArc.position.set(0, 0.002, 0.006);
+      lashArc.userData.lowHidden = true;
       eyeGroup.add(lashArc);
 
       // Large expressive dark iris
@@ -1941,11 +1945,13 @@ export class PlayerMesh {
       const catchMain = new THREE.Mesh(new THREE.SphereGeometry(0.0068, 10, 8), this.whiteMat);
       catchMain.scale.set(1.0, 1.0, 0.45);
       catchMain.position.set(-side * 0.002 + 0.0075, 0.009, 0.0155);
+      catchMain.userData.lowHidden = true;
       eyeGroup.add(catchMain);
 
       const catchSub = new THREE.Mesh(new THREE.SphereGeometry(0.0032, 8, 6), this.whiteMat);
       catchSub.scale.set(1.0, 1.0, 0.45);
       catchSub.position.set(-side * 0.002 - 0.0065, -0.0075, 0.015);
+      catchSub.userData.lowHidden = true;
       eyeGroup.add(catchSub);
 
       // Subtle warm pink blush curving smoothly on each cheek below outer eye
@@ -1956,6 +1962,7 @@ export class PlayerMesh {
         'face',
         side < 0 ? 'blush-left' : 'blush-right'
       );
+      blush.userData.lowHidden = true;
       this.headPivot.add(blush);
     }
 
@@ -2099,6 +2106,7 @@ export class PlayerMesh {
       finger.rotation.x = fSpread;
       finger.rotation.z = -side * 0.16;
       finger.castShadow = true;
+      finger.userData.lowHidden = true;
       addCartoonOutline(finger, 0.0032);
       elbow.add(finger);
     }
@@ -2111,6 +2119,7 @@ export class PlayerMesh {
     thumb.position.set(-side * 0.014, -0.252, 0.044);
     thumb.rotation.x = 0.48;
     thumb.rotation.z = -side * 0.28;
+    thumb.userData.lowHidden = true;
     addCartoonOutline(thumb, 0.0034);
     elbow.add(thumb);
 
@@ -2185,6 +2194,7 @@ export class PlayerMesh {
       cuff.scale.set(1.0, 1.06, 1.0);
       cuff.position.set(0, seamY - 0.004, 0.003);
       cuff.userData.layer = 'bottom';
+      cuff.userData.lowHidden = true;
       kneePadGroup.add(cuff);
     }
     const backCrease = new THREE.Mesh(
@@ -2196,6 +2206,7 @@ export class PlayerMesh {
     backCrease.scale.set(1.0, 1.06, 1.0);
     backCrease.position.set(0, -0.006, 0.003);
     backCrease.userData.layer = 'bottom';
+    backCrease.userData.lowHidden = true;
     kneePadGroup.add(backCrease);
 
     // Real 3D padded front knee cushion shell (clearly visible volume in FRENTE, 3/4, and PERFIL!)
@@ -2226,6 +2237,12 @@ export class PlayerMesh {
     return { hip, knee, shortsGroup, sockGroup, footGroup };
   }
 
+  public setQuality(quality: GraphicsQuality): void {
+    if (this.detailQuality === quality) return;
+    this.detailQuality = quality;
+    this.applyLayerVisibility();
+  }
+
   public setLayerVisibility(visibility: Partial<Record<CharacterLayer, boolean>>): void {
     for (const layer of CHARACTER_LAYERS) {
       if (typeof visibility[layer] === 'boolean') {
@@ -2236,9 +2253,18 @@ export class PlayerMesh {
   }
 
   private applyLayerVisibility(): void {
+    const isLow = this.detailQuality === 'low';
     this.root.traverse((obj) => {
+      if (obj === this.swingArcMesh || obj === this.nameTag || obj === this.localRing || obj === this.shadowDisc) {
+        return;
+      }
+      const hiddenByLow = isLow && (obj.userData.isOutline === true || obj.userData.lowHidden === true);
       const layer = obj.userData.layer as CharacterLayer | undefined;
-      if (layer) obj.visible = this.layerVisibility[layer];
+      if (layer) {
+        obj.visible = this.layerVisibility[layer] && !hiddenByLow;
+      } else if (obj.userData.isOutline === true || obj.userData.lowHidden === true) {
+        obj.visible = !hiddenByLow;
+      }
     });
   }
 
@@ -2747,6 +2773,7 @@ export class PlayerMesh {
           this.inkMat
         );
         seam.userData.layer = 'accessories';
+        seam.userData.lowHidden = true;
         this.headAccGroup.add(seam);
       }
 
@@ -2754,6 +2781,7 @@ export class PlayerMesh {
       button.scale.set(1.0, 0.65, 1.0);
       headSurfacePoint(0, 0, capOffset + 0.004, button.position);
       button.userData.layer = 'accessories';
+      button.userData.lowHidden = true;
       addCartoonOutline(button, 0.0035);
       this.headAccGroup.add(button);
 
@@ -2763,6 +2791,7 @@ export class PlayerMesh {
         this.topAccentMat
       );
       capRim.userData.layer = 'accessories';
+      capRim.userData.lowHidden = true;
       this.headAccGroup.add(capRim);
 
       this.addBrim(capLine(0), capOffset, 0.14, 0.011);
@@ -3107,6 +3136,7 @@ export class PlayerMesh {
       rib.scale.set(1.0, 1.04, 1.0);
       rib.position.set(0, sockTop, topZ);
       rib.userData.layer = 'shoes';
+      rib.userData.lowHidden = true;
       addCartoonOutline(rib, 0.0038);
       leg.sockGroup.add(rib);
 
@@ -3225,6 +3255,7 @@ export class PlayerMesh {
       const midsole = new THREE.Mesh(buildSneakerSoleGeometry(0.102, 0.011), this.whiteMat);
       midsole.position.set(0, -0.436, -0.002);
       midsole.userData.layer = 'shoes';
+      midsole.userData.lowHidden = true;
       shoe.add(midsole);
 
       // 2. Sculpted white sneaker upper (#F5F5F5)
@@ -3241,6 +3272,7 @@ export class PlayerMesh {
       collar.scale.set(0.98, 1.15, 1.0);
       collar.position.set(0, -0.376, -0.004);
       collar.userData.layer = 'shoes';
+      collar.userData.lowHidden = true;
       addCartoonOutline(collar, 0.0042);
       shoe.add(collar);
 
@@ -3249,6 +3281,7 @@ export class PlayerMesh {
       tongue.position.set(0, -0.374, 0.042);
       tongue.rotation.x = 0.42;
       tongue.userData.layer = 'shoes';
+      tongue.userData.lowHidden = true;
       addCartoonOutline(tongue, 0.0038);
       shoe.add(tongue);
 
@@ -3268,6 +3301,7 @@ export class PlayerMesh {
       const heelTab = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.022, 0.008), this.whiteMat);
       heelTab.position.set(0, -0.382, -0.068);
       heelTab.userData.layer = 'shoes';
+      heelTab.userData.lowHidden = true;
       shoe.add(heelTab);
 
       // 4. Dynamic green side athletic stripes on BOTH sides of the shoe (classic volleyball court shoe look!)
@@ -3279,6 +3313,7 @@ export class PlayerMesh {
         ]);
         const sMesh1 = new THREE.Mesh(new THREE.TubeGeometry(stripeMain, 14, 0.0062, 6, false), this.topSolidMat);
         sMesh1.userData.layer = 'shoes';
+        sMesh1.userData.lowHidden = true;
         shoe.add(sMesh1);
 
         const stripeCross1 = new THREE.CatmullRomCurve3([
@@ -3288,6 +3323,7 @@ export class PlayerMesh {
         ]);
         const sMesh2 = new THREE.Mesh(new THREE.TubeGeometry(stripeCross1, 10, 0.0054, 6, false), this.topSolidMat);
         sMesh2.userData.layer = 'shoes';
+        sMesh2.userData.lowHidden = true;
         shoe.add(sMesh2);
 
         const stripeCross2 = new THREE.CatmullRomCurve3([
@@ -3297,6 +3333,7 @@ export class PlayerMesh {
         ]);
         const sMesh3 = new THREE.Mesh(new THREE.TubeGeometry(stripeCross2, 10, 0.005, 6, false), this.topSolidMat);
         sMesh3.userData.layer = 'shoes';
+        sMesh3.userData.lowHidden = true;
         shoe.add(sMesh3);
       }
 
@@ -3305,6 +3342,7 @@ export class PlayerMesh {
       laceBed.position.set(0, -0.398, 0.068);
       laceBed.rotation.x = 0.34;
       laceBed.userData.layer = 'shoes';
+      laceBed.userData.lowHidden = true;
       shoe.add(laceBed);
 
       for (let i = 0; i < 4; i++) {
@@ -3312,6 +3350,7 @@ export class PlayerMesh {
         lace.rotation.z = Math.PI / 2;
         lace.position.set(0, -0.386 - i * 0.0068, 0.044 + i * 0.017);
         lace.userData.layer = 'shoes';
+        lace.userData.lowHidden = true;
         shoe.add(lace);
       }
     }

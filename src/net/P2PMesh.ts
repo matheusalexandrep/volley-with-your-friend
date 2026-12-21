@@ -127,6 +127,8 @@ export class P2PMesh implements OnlineTransport {
   private lastInputSendMs = 0;
   private readonly minInputIntervalMs = 33; // ~30 Hz steady UDP input rate; edge actions flush immediately
   private bufferedInputs: InputCommand[] = [];
+  private lastReceivedSnapTick = -1;
+  private lastNotifiedPeerSig = '';
 
   constructor(myClientId: string, callbacks: P2PMeshCallbacks) {
     this.myClientId = myClientId;
@@ -318,8 +320,8 @@ export class P2PMesh implements OnlineTransport {
     if (!link) return false;
     const ch = channel === 'realtime' ? link.realtime : link.reliable;
     if (!ch || ch.readyState !== 'open') return false;
-    // Drop stale realtime UDP packets if SCTP send buffer is congested (prevents bufferbloat lag)
-    if (channel === 'realtime' && ch.bufferedAmount > 24576 && msg.t !== 'p2p_ping' && msg.t !== 'p2p_pong') {
+    // Drop stale realtime UDP packets if SCTP send buffer is congested (prevents bufferbloat & burst floods)
+    if (channel === 'realtime' && ch.bufferedAmount > 3072 && msg.t !== 'p2p_ping' && msg.t !== 'p2p_pong') {
       return false;
     }
     try {
@@ -335,7 +337,7 @@ export class P2PMesh implements OnlineTransport {
     for (const link of this.peers.values()) {
       const ch = channel === 'realtime' ? link.realtime : link.reliable;
       if (ch && ch.readyState === 'open') {
-        if (channel === 'realtime' && ch.bufferedAmount > 24576) continue;
+        if (channel === 'realtime' && ch.bufferedAmount > 3072) continue;
         try {
           ch.send(payload);
         } catch {
@@ -430,6 +432,7 @@ export class P2PMesh implements OnlineTransport {
     this.rttMs = 0;
     this.snapshotTimes = [];
     this.packetSizes = [];
+    this.lastReceivedSnapTick = -1;
     this.notifyPeerStates();
   }
 
@@ -612,12 +615,16 @@ export class P2PMesh implements OnlineTransport {
       case 'p2p_match_start': {
         if (this.role === 'guest') {
           this.baseMatchState = structuredClone(msg.initialState);
+          this.lastReceivedSnapTick = -1;
+          this.snapshotTimes = [];
           this.callbacks.onHostMatchStart?.(msg.yourPlayerId, msg.initialState, msg.serverTick);
         }
         break;
       }
       case 'p2p_snapshot': {
         if (this.role === 'guest') {
+          if (msg.tick <= this.lastReceivedSnapTick) break;
+          this.lastReceivedSnapTick = msg.tick;
           const now = performance.now();
           this.snapshotTimes.push(now);
           this.callbacks.onHostSnapshot?.(msg.tick, msg.lastProcessedSeq, msg.state, now);
@@ -626,6 +633,8 @@ export class P2PMesh implements OnlineTransport {
       }
       case 'p2p_snap_c': {
         if (this.role === 'guest' && this.baseMatchState) {
+          if (msg.tick <= this.lastReceivedSnapTick) break;
+          this.lastReceivedSnapTick = msg.tick;
           const now = performance.now();
           this.snapshotTimes.push(now);
           const inflated = decodeCompactSnapshot(msg.s, this.baseMatchState);
@@ -715,7 +724,14 @@ export class P2PMesh implements OnlineTransport {
   }
 
   private notifyPeerStates(): void {
-    this.callbacks.onPeerStatesChanged?.(this.getPeerStates());
+    const states = this.getPeerStates();
+    const sig = Array.from(states.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([id, st]) => `${id}:${st}`)
+      .join('|');
+    if (sig === this.lastNotifiedPeerSig) return;
+    this.lastNotifiedPeerSig = sig;
+    this.callbacks.onPeerStatesChanged?.(states);
   }
 
   private recordPacketSize(bytes: number): void {

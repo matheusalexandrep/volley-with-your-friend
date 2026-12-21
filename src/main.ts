@@ -830,8 +830,10 @@ class VolleyApp {
   private onRenderFrame(frameDt: number, timeScale: number): void {
     const screen = this.ui.getScreen();
     if (this.session && (screen === 'playing' || screen === 'paused')) {
+      const nowMs = performance.now();
       this.session.flushInputs?.();
-      const state = this.session.getRenderState(performance.now());
+      this.session.flushSnapshots?.(nowMs);
+      const state = this.session.getRenderState(nowMs);
       const netStats = this.session.getNetDebugStats();
       const simPaused = this.session.mode !== 'online' && this.loop.isPaused();
       this.renderer.renderMatch(

@@ -262,4 +262,52 @@ describe('MatchSim Rules, Touches, and Sets', () => {
     expect(quickLeft.vel.z).toBeLessThan(-0.5);
     expect(highRight.vel.z).toBeGreaterThan(0.5);
   });
+
+  it('executes a set immediately on contact while STILL holding the set button using current charged power', () => {
+    const runHeldSet = (holdTicks: number, setTargetX: number, setTargetZ: number) => {
+      const sim = new MatchSim(createConfig({ teamFormat: 3 }));
+      const s = sim.state;
+      const setter = s.players.find((p) => p.id === 'A-0')!;
+      s.phase = 'rally';
+      s.currentSideTeam = 'A';
+      s.teamTouchCount = 1;
+      s.lastTouchPlayerId = 'A-1';
+      setter.position = { x: 0, y: 0, z: 3.5 };
+      setter.touchCooldown = 0;
+
+      // Hold secondary to build up charge while the incoming ball is still high
+      for (let i = 0; i < holdTicks; i++) {
+        s.ball.inPlay = true;
+        s.ball.position = { x: 0, y: 4.5, z: 3.5 };
+        s.ball.velocity = { x: 0, y: -1.5, z: 0 };
+        const inp = createEmptyInput();
+        inp.secondaryHeld = true;
+        inp.setTargetX = setTargetX;
+        inp.setTargetZ = setTargetZ;
+        sim.step(new Map([['A-0', inp]]), 1 / 60);
+      }
+      expect(setter.setCharging).toBe(true);
+
+      // Incoming ball arrives into set reach while player is STILL holding secondaryHeld = true!
+      s.ball.position = { x: 0, y: 1.75, z: 3.5 };
+      s.ball.velocity = { x: 0, y: -3.2, z: 0 };
+      const stillHoldingInp = createEmptyInput();
+      stillHoldingInp.secondaryHeld = true;
+      stillHoldingInp.setTargetX = setTargetX;
+      stillHoldingInp.setTargetZ = setTargetZ;
+      const events = sim.step(new Map([['A-0', stillHoldingInp]]), 1 / 60);
+
+      expect(events.some((e) => e.type === 'touch' && e.touch?.touchType === 'set')).toBe(true);
+      expect(setter.setCharging).toBe(false);
+      return { vel: { ...s.ball.velocity }, power: setter.releasedSetPower };
+    };
+
+    const lowHeld = runHeldSet(6, -0.8, 0.1);
+    const highHeld = runHeldSet(38, 0.8, 0.7);
+
+    expect(highHeld.power).toBeGreaterThan(lowHeld.power + 0.35);
+    expect(highHeld.vel.y).toBeGreaterThan(lowHeld.vel.y + 3.0);
+    expect(lowHeld.vel.x).toBeLessThan(-1.5);
+    expect(highHeld.vel.x).toBeGreaterThan(1.0);
+  });
 });

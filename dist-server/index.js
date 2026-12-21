@@ -334,8 +334,8 @@ var GAME_CONFIG = {
   /** Living Ambient Walkers, Crowd Spectators, Reactions & LOD tuning (100% client-side) */
   npc: {
     /** Active NPC counts per graphics quality preset */
-    walkerCount: { low: 7, medium: 11, high: 14 },
-    spectatorCount: { low: 12, medium: 16, high: 20 },
+    walkerCount: { low: 4, medium: 10, high: 14 },
+    spectatorCount: { low: 6, medium: 14, high: 20 },
     /** Walker locomotion individuality & steering avoidance */
     walkerMinSpeed: 1.05,
     walkerMaxSpeed: 2.05,
@@ -1532,9 +1532,11 @@ function stepPlayer(player, input, dt, options) {
   if (player.isGrounded && !restrictBehindBaseline && !freezeMovement) {
     if (input.secondaryHeld) {
       if (!player.setCharging) {
-        player.setCharging = true;
-        player.setCharge = setCfg.minPower;
-        player.setChargeDir = 1;
+        if (player.touchCooldown <= 0) {
+          player.setCharging = true;
+          player.setCharge = setCfg.minPower;
+          player.setChargeDir = 1;
+        }
       } else {
         player.setCharge += player.setChargeDir * setCfg.chargeRate * dt;
         if (player.setCharge >= setCfg.maxPower) {
@@ -1922,7 +1924,9 @@ function tryPlayerTouch(player, input, playerSide, ball, teammates, teamTouchCou
   if (player.touchCooldown > 0) return null;
   const isDiving = player.diveTimer > 0;
   const wantsPrimary = player.primaryBufferTimer > 0;
-  const wantsSecondary = player.secondaryBufferTimer > 0;
+  const ballSpeed = Math.hypot(ball.velocity.x, ball.velocity.y, ball.velocity.z);
+  const wantsHeldSet = player.isGrounded && player.setCharging && ballSpeed > 0.55;
+  const wantsSecondary = player.secondaryBufferTimer > 0 || wantsHeldSet;
   if (!wantsPrimary && !wantsSecondary && !isDiving) return null;
   const cfg = GAME_CONFIG.touch;
   const court = GAME_CONFIG.court;
@@ -2041,7 +2045,9 @@ function tryPlayerTouch(player, input, playerSide, ball, teammates, teamTouchCou
     );
     const setZ = playerSide * setZMag;
     let setPower;
-    if (wantsSecondary) {
+    if (wantsHeldSet) {
+      setPower = clamp(player.setCharge, cfg.set.minPower, cfg.set.maxPower);
+    } else if (wantsSecondary) {
       setPower = clamp(player.releasedSetPower, cfg.set.minPower, cfg.set.maxPower);
     } else {
       const distToTarget = Math.hypot(setX - ball.position.x, setZ - ball.position.z);
@@ -3722,6 +3728,17 @@ var MatchSim = class {
           pl.touchCooldown = GAME_CONFIG.player.touchActionCooldown;
           pl.primaryBufferTimer = 0;
           pl.secondaryBufferTimer = 0;
+          pl.carryContactTimer = 0;
+          if (pl.setCharging) {
+            pl.releasedSetPower = clamp(
+              pl.setCharge,
+              GAME_CONFIG.touch.set.minPower,
+              GAME_CONFIG.touch.set.maxPower
+            );
+            pl.setCharging = false;
+            pl.setCharge = 0;
+            pl.setChargeDir = 1;
+          }
           pl.lastAction = primary.outcome.touchType;
           pl.actionAnimTimer = 0.36;
         }
@@ -3807,6 +3824,17 @@ var MatchSim = class {
       p.touchCooldown = GAME_CONFIG.player.touchActionCooldown;
       p.primaryBufferTimer = 0;
       p.secondaryBufferTimer = 0;
+      p.carryContactTimer = 0;
+      if (p.setCharging) {
+        p.releasedSetPower = clamp(
+          p.setCharge,
+          GAME_CONFIG.touch.set.minPower,
+          GAME_CONFIG.touch.set.maxPower
+        );
+        p.setCharging = false;
+        p.setCharge = 0;
+        p.setChargeDir = 1;
+      }
       p.lastAction = outcome.touchType;
       p.actionAnimTimer = 0.36;
       const touchEvent = {

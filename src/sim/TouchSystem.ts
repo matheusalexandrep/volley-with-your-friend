@@ -378,7 +378,11 @@ export function tryPlayerTouch(
 
   const isDiving = player.diveTimer > 0;
   const wantsPrimary = player.primaryBufferTimer > 0;
-  const wantsSecondary = player.secondaryBufferTimer > 0;
+  const ballSpeed = Math.hypot(ball.velocity.x, ball.velocity.y, ball.velocity.z);
+  // Allow setting immediately on contact while holding the Set button at the current charged power
+  // (requires incoming/moving ball above 1-tick rest gravity so a dead-still held ball still triggers carried-ball)
+  const wantsHeldSet = player.isGrounded && player.setCharging && ballSpeed > 0.55;
+  const wantsSecondary = player.secondaryBufferTimer > 0 || wantsHeldSet;
 
   if (!wantsPrimary && !wantsSecondary && !isDiving) return null;
 
@@ -562,10 +566,12 @@ export function tryPlayerTouch(
     );
     const setZ = playerSide * setZMag;
 
-    // Variable power: uses charged bar power (if released via secondary),
-    // or scales dynamically with distance to target if triggered via contextual 2nd-touch primary
+    // Variable power: uses live charged power (if still holding secondary on contact),
+    // released bar power (if released just before contact), or scales with distance on 2nd-touch primary
     let setPower: number;
-    if (wantsSecondary) {
+    if (wantsHeldSet) {
+      setPower = clamp(player.setCharge, cfg.set.minPower, cfg.set.maxPower);
+    } else if (wantsSecondary) {
       setPower = clamp(player.releasedSetPower, cfg.set.minPower, cfg.set.maxPower);
     } else {
       const distToTarget = Math.hypot(setX - ball.position.x, setZ - ball.position.z);
