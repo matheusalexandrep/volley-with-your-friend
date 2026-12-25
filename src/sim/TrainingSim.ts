@@ -602,7 +602,12 @@ export class TrainingSim {
     const restrictBehindBaseline =
       this.config.activity === 'serve' && s.phase === 'serve_ready';
 
-    const stepRes = stepPlayer(p, humanInput, dt, {
+    const playerStepDt =
+      s.postSpikeSlowMoTimer > 0
+        ? dt * GAME_CONFIG.touch.spike.postSpikeSlowMoTimeScale
+        : dt;
+
+    const stepRes = stepPlayer(p, humanInput, playerStepDt, {
       courtSide: 1,
       speedMultiplier: 1.0,
       restrictBehindBaseline,

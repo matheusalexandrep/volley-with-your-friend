@@ -461,10 +461,10 @@ export class MatchSim {
       }
       const inp = inputs.get(p.id) ?? createEmptyInput();
       const isActiveServerReady = s.phase === 'serve_ready' && p.id === s.activeServerId;
-      // Humans stay at full 1.0x speed during post-spike ball slow-mo so they can chase spikes;
-      // bots match the slowed ball pace so player spikes remain genuinely scoreable!
+      // All players (humans & bots on both teams) share the exact same post-spike timeScale as the ball
+      // so nobody ever gets a relative speed boost over the ball or opponents!
       const playerStepDt =
-        p.controller === 'bot' && s.postSpikeSlowMoTimer > 0
+        s.postSpikeSlowMoTimer > 0
           ? dt * GAME_CONFIG.touch.spike.postSpikeSlowMoTimeScale
           : dt;
       const preJumpZ = p.position.z;

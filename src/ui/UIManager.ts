@@ -1566,7 +1566,7 @@ export class UIManager {
           <div class="field-group">
             <div class="field-label">Câmera Lenta na Cortada</div>
             <div class="pill-group">
-              <button type="button" class="pill-btn active" data-spikeslowmo="true">Ligada (1.0s)</button>
+              <button type="button" class="pill-btn active" data-spikeslowmo="true">Ligada (${GAME_CONFIG.touch.spike.spikeSlowMoDuration}s)</button>
             </div>
           </div>
 

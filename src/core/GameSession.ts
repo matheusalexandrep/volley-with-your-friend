@@ -183,7 +183,9 @@ export class OnlineSession implements GameSession {
 
     const slowScale = snapshot.spikeCharge?.useSlowMo
       ? GAME_CONFIG.touch.spike.spikeSlowMoTimeScale
-      : 1.0;
+      : snapshot.postSpikeSlowMoTimer > 0
+        ? GAME_CONFIG.touch.spike.postSpikeSlowMoTimeScale
+        : 1.0;
     const stepDt = (1 / GAME_CONFIG.tickRate) * slowScale;
     const isLocalChargingSpike = snapshot.spikeCharge?.playerId === this.localPlayerId;
 
@@ -235,11 +237,20 @@ export class OnlineSession implements GameSession {
     const freezeMovement =
       phase === 'point_scored' || phase === 'set_over' || phase === 'match_over';
 
-    const { redundantBatch } = this.predictor.predictTick(humanInput, this.localTick, simDt, {
-      courtSide,
-      restrictBehindBaseline,
-      freezeMovement,
-    });
+    const postSpikeScale =
+      !latestSnap?.spikeCharge?.useSlowMo && (latestSnap?.postSpikeSlowMoTimer ?? 0) > 0
+        ? GAME_CONFIG.touch.spike.postSpikeSlowMoTimeScale
+        : 1.0;
+    const { redundantBatch } = this.predictor.predictTick(
+      humanInput,
+      this.localTick,
+      simDt * postSpikeScale,
+      {
+        courtSide,
+        restrictBehindBaseline,
+        freezeMovement,
+      }
+    );
 
     // Merge into per-frame outbound batch (deduped by seq) so multi-step frames never flood 5× packets in 1 ms
     for (const cmd of redundantBatch) {

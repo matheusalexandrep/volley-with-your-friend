@@ -54,13 +54,14 @@ describe('2-Stage Spike Mechanics (Timing + Slow-Mo + Power Bar)', () => {
     expect(s.spikeCharge!.durationSec).toBe(GAME_CONFIG.touch.spike.spikeSlowMoDuration);
     expect(s.spikeCharge!.hasGoldZone).toBe(true);
 
-    // Hold for ~0.82s real time (inside 75%..90% gold zone!) at slowed simDt (0.5x)
+    // Hold into the middle of the 75%..90% gold zone at slowed simDt
     const holdInp = createEmptyInput();
     holdInp.primaryHeld = true;
     holdInp.aimX = 0.2;
     holdInp.aimDepth = 0.2;
     const slowScale = GAME_CONFIG.touch.spike.spikeSlowMoTimeScale;
-    for (let i = 0; i < 49; i++) {
+    const goldHoldTicks = Math.round(0.82 * GAME_CONFIG.touch.spike.spikeSlowMoDuration * 60);
+    for (let i = 0; i < goldHoldTicks; i++) {
       sim.step(new Map([['A-0', holdInp]]), (1 / 60) * slowScale, 1 / 60);
     }
     expect(s.spikeCharge).not.toBeNull();
@@ -82,6 +83,20 @@ describe('2-Stage Spike Mechanics (Timing + Slow-Mo + Power Bar)', () => {
     expect(touchEv!.goldBonus).toBe(true);
     expect(touchEv!.speedKmh).toBeGreaterThan(95);
     expect(s.ball.velocity.z).toBeLessThan(-10);
+
+    // Verify human opponent & attacker BOTH move at the exact same postSpikeSlowMoTimeScale (no speed boost!)
+    const enemyHuman = s.players.find((pl) => pl.team === 'B')!;
+    enemyHuman.controller = 'remote';
+    enemyHuman.position = { x: 0, y: 0, z: -4.0 };
+    enemyHuman.velocity = { x: GAME_CONFIG.player.maxSpeed, y: 0, z: 0 };
+    const startX = enemyHuman.position.x;
+    const runRight = createEmptyInput();
+    runRight.moveX = -1; // team B faces +Z so moveX = -1 moves +X
+    sim.step(new Map([[enemyHuman.id, runRight]]), 1 / 60, 1 / 60);
+    const movedDx = Math.abs(enemyHuman.position.x - startX);
+    const expectedSlowDx =
+      GAME_CONFIG.player.maxSpeed * (1 / 60) * GAME_CONFIG.touch.spike.postSpikeSlowMoTimeScale;
+    expect(movedDx).toBeCloseTo(expectedSlowDx, 3);
   });
 
   it('does NOT trigger slow-mo on BAD timing and fires an immediate weak spike', () => {

@@ -125,11 +125,11 @@ export const GAME_CONFIG = {
       attackNetZoneZ: 4.15,     // Near-net distance required for full spike
       spikePerfectWindow: 0.08,     // seconds (±0.08s from ideal contact)
       spikeGoodWindow: 0.15,        // seconds (±0.15s from ideal contact)
-      spikeSlowMoDuration: 1.0,     // real seconds during slow-mo power bar
+      spikeSlowMoDuration: 0.72,    // real seconds during slow-mo power bar (snappy & responsive)
       spikeNoSlowMoDuration: 0.4,   // real seconds when slow-mo is disabled in settings
-      spikeSlowMoTimeScale: 0.5,    // gentle 0.5x slow-down (game stays alive and fluid)
-      postSpikeSlowMoDuration: 0.45, // real seconds of 0.5x AFTER any spike leaves the hand so defenders can read & chase it
-      postSpikeSlowMoTimeScale: 0.5,
+      spikeSlowMoTimeScale: 0.55,   // smooth slow-down while charging (game stays alive and fluid)
+      postSpikeSlowMoDuration: 0.24, // brief real seconds of uniform slowdown right off the hand so everyone reads the spike fairly
+      postSpikeSlowMoTimeScale: 0.65,
       spikeSlowMoTransition: 0.08,  // smooth ramp in/out (real seconds)
       spikeMinSpeed: 13.5,          // m/s (~49 km/h)
       spikeMaxSpeed: 29.5,          // m/s (~106 km/h)
